@@ -1,0 +1,282 @@
+//! Shared helpers for the integration tests: a fake upstream server and a
+//! way to start the core on a free port.
+#![allow(dead_code)]
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::service::service_fn;
+use hyper::{Request, Response};
+use hyper_util::rt::TokioIo;
+use proxy_core::api::Event;
+use proxy_core::{Core, CoreHandle, Mode, ProxyConfig};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+
+/// A server standing in for the real internet.
+pub struct FakeUpstream {
+    pub addr: SocketAddr,
+    pub hits: Arc<AtomicUsize>,
+    /// Headers of the most recent request, lower-cased names.
+    pub last_headers: Arc<Mutex<Vec<(String, String)>>>,
+    stop: Option<watch::Sender<bool>>,
+    /// Whether the server speaks TLS.
+    pub tls: bool,
+}
+
+impl FakeUpstream {
+    pub fn url(&self, path: &str) -> String {
+        let scheme = if self.tls { "https" } else { "http" };
+        format!("{scheme}://{}{}", self.addr, path)
+    }
+
+    pub fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+
+    /// Simulates the network going away: the port stops accepting.
+    pub async fn stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(true);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn respond(
+    request: Request<Incoming>,
+    hits: Arc<AtomicUsize>,
+    last: Arc<Mutex<Vec<(String, String)>>>,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    hits.fetch_add(1, Ordering::SeqCst);
+    let seen = request
+        .headers()
+        .iter()
+        .map(|(n, v)| (n.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+        .collect();
+    *last.lock().unwrap() = seen;
+    let path = request.uri().path().to_string();
+    let query = request.uri().query().unwrap_or("").to_string();
+    let method = request.method().to_string();
+    let body = request.into_body().collect().await.unwrap().to_bytes();
+
+    let builder = Response::builder().header("x-upstream", "yes");
+    let response = match path.as_str() {
+        "/json" => builder
+            .header("content-type", "application/json")
+            .body(Full::new(Bytes::from_static(b"{\"items\":[1,2]}"))),
+        "/cookie" => builder
+            .header("set-cookie", "sid=SECRET-SESSION; HttpOnly")
+            .header("content-type", "text/plain")
+            .body(Full::new(Bytes::from_static(b"cookie set"))),
+        "/binary" => builder.body(Full::new(Bytes::from_static(&[0xff, 0xfe, 0x00, 0x01]))),
+        "/big" => {
+            let n: usize = query
+                .strip_prefix("n=")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            builder.body(Full::new(Bytes::from(vec![b'x'; n])))
+        }
+        "/redirect" => Response::builder()
+            .status(302)
+            .header("location", "/json")
+            .body(Full::new(Bytes::new())),
+        "/missing" => Response::builder()
+            .status(404)
+            .body(Full::new(Bytes::from_static(b"nope"))),
+        _ => builder.body(Full::new(Bytes::from(format!(
+            "{method} {path}?{query} body={}",
+            String::from_utf8_lossy(&body)
+        )))),
+    };
+    Ok(response.unwrap())
+}
+
+pub async fn spawn_upstream() -> FakeUpstream {
+    spawn_with(None).await
+}
+
+/// An HTTPS upstream whose certificate is signed by a throw-away CA; returns
+/// the server and that CA in PEM, to be trusted by the proxy.
+pub async fn spawn_tls_upstream() -> (FakeUpstream, Vec<u8>) {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let issuer = Issuer::new(ca_params, ca_key);
+
+    let leaf_key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["127.0.0.1".to_string()])
+        .unwrap()
+        .signed_by(&leaf_key, &issuer)
+        .unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(leaf.der().to_vec())],
+            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+        )
+        .unwrap();
+    let mut upstream = spawn_with(Some(tokio_rustls::TlsAcceptor::from(Arc::new(config)))).await;
+    upstream.tls = true;
+    (upstream, ca_cert.pem().into_bytes())
+}
+
+async fn serve_io<I>(
+    io: I,
+    hits: Arc<AtomicUsize>,
+    last: Arc<Mutex<Vec<(String, String)>>>,
+    mut stop: watch::Receiver<bool>,
+) where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
+    let service = service_fn(move |r| respond(r, Arc::clone(&hits), Arc::clone(&last)));
+    let connection = hyper::server::conn::http1::Builder::new().serve_connection(io, service);
+    // Going offline also drops the connections already open.
+    tokio::select! {
+        _ = stop.changed() => {}
+        _ = connection => {}
+    }
+}
+
+async fn spawn_with(tls: Option<tokio_rustls::TlsAcceptor>) -> FakeUpstream {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let last_headers = Arc::new(Mutex::new(Vec::new()));
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    let (h, l) = (Arc::clone(&hits), Arc::clone(&last_headers));
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = stop_rx.changed() => break,
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { continue };
+                    let (h, l) = (Arc::clone(&h), Arc::clone(&l));
+                    let stop = stop_rx.clone();
+                    let tls = tls.clone();
+                    tokio::spawn(async move {
+                        match tls {
+                            Some(acceptor) => {
+                                if let Ok(stream) = acceptor.accept(stream).await {
+                                    serve_io(TokioIo::new(stream), h, l, stop).await;
+                                }
+                            }
+                            None => serve_io(TokioIo::new(stream), h, l, stop).await,
+                        }
+                    });
+                }
+            }
+        }
+        // `listener` is dropped here, so the port closes.
+    });
+    FakeUpstream {
+        addr,
+        hits,
+        last_headers,
+        stop: Some(stop_tx),
+        tls: false,
+    }
+}
+
+/// A running core with temporary directories.
+pub struct TestProxy {
+    pub handle: CoreHandle,
+    pub dir: tempfile::TempDir,
+}
+
+impl TestProxy {
+    pub fn start(mode: Mode) -> Self {
+        Self::start_with(mode, |_| {})
+    }
+
+    pub fn start_with(mode: Mode, tweak: impl FnOnce(&mut ProxyConfig)) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = ProxyConfig::new(dir.path().join("data"), dir.path().join("config"));
+        config.port = 0;
+        config.initial_mode = mode;
+        tweak(&mut config);
+        let handle = Core::start(config, None).expect("core starts");
+        Self { handle, dir }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.handle.local_addr().port()
+    }
+
+    pub fn data_dir(&self) -> std::path::PathBuf {
+        self.dir.path().join("data")
+    }
+
+    /// A client that sends everything through the proxy.
+    pub fn client(&self) -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{}", self.port())).unwrap())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+    }
+
+    /// A client that sends everything through the proxy and trusts `ca_pem`.
+    pub fn client_trusting(&self, ca_pem: &[u8]) -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{}", self.port())).unwrap())
+            .add_root_certificate(reqwest::Certificate::from_pem(ca_pem).unwrap())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+    }
+
+    pub fn set_mode(&self, mode: Mode) {
+        self.handle
+            .send(proxy_core::api::Command::SetMode(mode))
+            .unwrap();
+        self.wait_for(|e| matches!(e, Event::ModeChanged(m) if *m == mode));
+    }
+
+    /// Waits until an event matching `pred` arrives and returns it.
+    pub fn wait_for(&self, pred: impl Fn(&Event) -> bool) -> Event {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Some(event) = self.handle.recv_timeout(Duration::from_millis(50)) {
+                if pred(&event) {
+                    return event;
+                }
+            }
+        }
+        panic!("timed out waiting for an event");
+    }
+
+    /// All files under `<data>/sets`, as text, for secret scans.
+    pub fn stored_files(&self) -> Vec<(std::path::PathBuf, String)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+            let Ok(read) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in read.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if let Ok(text) = std::fs::read_to_string(&path) {
+                    out.push((path, text));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.data_dir().join("sets"), &mut out);
+        out
+    }
+}

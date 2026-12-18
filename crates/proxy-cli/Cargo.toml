@@ -1,0 +1,12 @@
+[package]
+name = "proxy-cli"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+proxy-core = { version = "0.1.0", path = "../proxy-core" }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

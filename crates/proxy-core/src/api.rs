@@ -1,0 +1,156 @@
+//! Public types exchanged between the core and its clients (GUI, CLI).
+//! See contracts/core-api.md.
+
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
+
+use crate::mode::Mode;
+use crate::store::StoredResponse;
+
+/// Where the response of a request came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Network,
+    Cache,
+    Override,
+    Error,
+    Tunnel,
+}
+
+impl Source {
+    /// Short label for logs and the UI.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Source::Network => "network",
+            Source::Cache => "cache",
+            Source::Override => "override",
+            Source::Error => "error",
+            Source::Tunnel => "tunnel",
+        }
+    }
+}
+
+/// One processed request, as shown in the traffic list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrafficEntry {
+    pub id: u64,
+    pub method: String,
+    pub url: String,
+    pub status: Option<u16>,
+    pub source: Source,
+    pub mode: Mode,
+    pub key: Option<String>,
+    pub url_warning: bool,
+    pub at: String,
+}
+
+/// Summary of one stored entry for the responses list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseSummary {
+    pub key: String,
+    pub method: String,
+    pub url: String,
+    pub status: u16,
+    pub has_override: bool,
+    pub url_warning: bool,
+    pub recorded_at: Option<String>,
+}
+
+/// Commands sent by a client to the core.
+#[derive(Debug, Clone)]
+pub enum Command {
+    SetMode(Mode),
+    ListSets,
+    CreateSet(String),
+    SelectSet(String),
+    RenameSet {
+        from: String,
+        to: String,
+    },
+    DeleteSet(String),
+    ListResponses,
+    GetResponse(String),
+    SaveOverride {
+        key: String,
+        response: Box<StoredResponse>,
+    },
+    DiscardOverride(String),
+    DeleteResponse(String),
+    ExportCa {
+        path: PathBuf,
+    },
+    Shutdown,
+}
+
+/// Kinds of non-fatal warnings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarningKind {
+    BodyTooLarge,
+    UrlLooksSecret,
+    CaRejectedByClient,
+    CorruptEntry,
+    CommandFailed,
+}
+
+/// Events emitted by the core.
+#[derive(Debug, Clone)]
+pub enum Event {
+    Started {
+        port: u16,
+    },
+    ModeChanged(Mode),
+    Traffic(TrafficEntry),
+    SetsListed {
+        sets: Vec<String>,
+        active: String,
+    },
+    ResponsesListed(Vec<ResponseSummary>),
+    ResponseDetail {
+        key: String,
+        recorded: Option<Box<StoredResponse>>,
+        edited: Option<Box<StoredResponse>>,
+    },
+    OverrideRejected {
+        key: String,
+        reason: String,
+    },
+    CaExported {
+        path: PathBuf,
+    },
+    Warning {
+        kind: WarningKind,
+        message: String,
+    },
+    Stopped,
+}
+
+/// Sends events to the client and wakes it up (e.g. to repaint a window).
+#[derive(Clone)]
+pub(crate) struct Emitter {
+    tx: mpsc::Sender<Event>,
+    notify: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Emitter {
+    pub(crate) fn new(
+        tx: mpsc::Sender<Event>,
+        notify: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        Self { tx, notify }
+    }
+
+    pub(crate) fn emit(&self, event: Event) {
+        // The client may have gone away; that is not an error for the core.
+        let _ = self.tx.send(event);
+        if let Some(notify) = &self.notify {
+            notify();
+        }
+    }
+
+    pub(crate) fn warn(&self, kind: WarningKind, message: impl Into<String>) {
+        self.emit(Event::Warning {
+            kind,
+            message: message.into(),
+        });
+    }
+}

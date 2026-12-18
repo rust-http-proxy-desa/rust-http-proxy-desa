@@ -1,0 +1,83 @@
+//! Stored responses: list, detail and delete.
+
+use eframe::egui;
+use proxy_core::api::Command;
+
+use crate::editor::EditorState;
+use crate::state::AppState;
+
+/// Draws the list of stored responses; returns the commands triggered.
+pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
+    let mut commands = Vec::new();
+    let mut clicked = None;
+    egui::ScrollArea::vertical()
+        .id_salt("responses")
+        .show(ui, |ui| {
+            if state.responses.is_empty() {
+                ui.weak("No hay respuestas guardadas en este conjunto.");
+            }
+            for response in &state.responses {
+                ui.horizontal(|ui| {
+                    let selected = state.selected.as_deref() == Some(response.key.as_str());
+                    let mut text =
+                        format!("{} {} {}", response.method, response.url, response.status);
+                    if response.has_override {
+                        text.push_str("  [editada]");
+                    }
+                    if ui.selectable_label(selected, text).clicked() {
+                        clicked = Some(response.key.clone());
+                    }
+                    if response.url_warning {
+                        ui.colored_label(egui::Color32::from_rgb(239, 159, 39), "⚠")
+                            .on_hover_text(
+                                "La dirección guardada tiene parámetros que parecen secretos",
+                            );
+                    }
+                });
+            }
+        });
+    if let Some(key) = clicked {
+        commands.push(state.select(&key));
+    }
+    commands
+}
+
+/// Draws the detail of the selected response and its delete button.
+pub fn show_detail(ui: &mut egui::Ui, state: &AppState, editor: &mut EditorState) -> Vec<Command> {
+    let mut commands = Vec::new();
+    let Some(key) = state.selected.clone() else {
+        ui.label("Elige una respuesta de la lista.");
+        return commands;
+    };
+    let Some(detail) = &state.detail else {
+        ui.weak("Cargando…");
+        return commands;
+    };
+    let shown = detail.edited.as_ref().or(detail.recorded.as_ref());
+    let Some(entry) = shown else {
+        ui.label("La respuesta ya no existe.");
+        return commands;
+    };
+    ui.horizontal(|ui| {
+        ui.monospace(&entry.request.method);
+        ui.strong(&entry.request.url);
+        ui.label(format!("HTTP {}", entry.response.status));
+        if detail.edited.is_some() {
+            ui.colored_label(egui::Color32::from_rgb(239, 159, 39), "editada");
+        }
+    });
+    if entry.url_warning {
+        ui.colored_label(
+            egui::Color32::from_rgb(239, 159, 39),
+            "⚠ La dirección guardada tiene parámetros que parecen secretos.",
+        );
+    }
+    ui.separator();
+    ui.separator();
+    commands.extend(super::editor::show(ui, state, editor));
+    ui.separator();
+    if ui.button("🗑 Borrar de la caché").clicked() {
+        commands.push(Command::DeleteResponse(key));
+    }
+    commands
+}

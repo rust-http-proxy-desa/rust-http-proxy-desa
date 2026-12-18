@@ -1,0 +1,134 @@
+# Compila y empaqueta http-proxy para macOS (Apple Silicon e Intel) y Windows.
+#
+# - Al subir una etiqueta `v*` (por ejemplo `git tag v0.1.0 && git push --tags`)
+#   crea un borrador de release con los .zip y las sumas SHA-256.
+# - Manualmente (pestaña Actions → Release → Run workflow) o en un pull request
+#   solo genera los .zip como artefactos descargables, sin publicar nada.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Apple Silicon: runner nativo.
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          # Intel: se compila en el mismo runner con el objetivo cruzado
+          # (macOS puede compilar para ambas arquitecturas).
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # Las puertas de calidad del proyecto (constitución, principio V).
+      - name: Formato y clippy
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Los tests solo se ejecutan en la arquitectura del runner.
+      - name: Tests
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: cargo test --workspace --locked
+
+      - name: Compilar (release)
+        run: cargo build --release --locked --target ${{ matrix.target }} -p proxy-cli -p proxy-gui
+
+      - name: Nombre del paquete
+        id: pkg
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME}"
+          else
+            version="dev-${GITHUB_SHA::7}"
+          fi
+          echo "name=http-proxy-${version}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+
+      - name: Empaquetar (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          name="${{ steps.pkg.outputs.name }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/proxy-gui" \
+             "target/${{ matrix.target }}/release/proxy-cli" \
+             README.md "dist/$name/"
+          cd dist
+          zip -r "$name.zip" "$name"
+          rm -rf "$name"
+
+      - name: Empaquetar (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "${{ steps.pkg.outputs.name }}"
+          New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/proxy-gui.exe" "dist/$name/"
+          Copy-Item "target/${{ matrix.target }}/release/proxy-cli.exe" "dist/$name/"
+          Copy-Item "README.md" "dist/$name/"
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          Remove-Item -Recurse -Force "dist/$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Borrador de release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Sumas SHA-256
+        working-directory: dist
+        run: sha256sum *.zip > SHA256SUMS.txt
+
+      # Se crea como borrador: tú lo revisas y lo publicas a mano.
+      - name: Crear el borrador
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

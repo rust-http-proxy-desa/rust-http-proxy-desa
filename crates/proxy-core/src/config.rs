@@ -1,0 +1,74 @@
+//! Configuration of the proxy.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use crate::mode::Mode;
+
+/// Default listening port.
+pub const DEFAULT_PORT: u16 = 8080;
+/// Default maximum size of a body that will be stored (50 MiB).
+pub const DEFAULT_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
+
+/// Configuration of the proxy.
+///
+/// There is deliberately no field for the listening address: the proxy always
+/// listens on `127.0.0.1` (constitution, principle I).
+#[derive(Debug, Clone)]
+pub struct ProxyConfig {
+    /// TCP port to listen on; `0` picks a free port.
+    pub port: u16,
+    /// Directory holding the cache sets and the active-set state.
+    pub data_dir: PathBuf,
+    /// Directory holding the local CA (kept apart from the cached responses).
+    pub config_dir: PathBuf,
+    /// Largest response body that will be stored.
+    pub max_body_bytes: usize,
+    /// Mode in effect when the proxy starts.
+    pub initial_mode: Mode,
+    /// Set to activate at startup; `None` keeps the previously active one.
+    pub initial_set: Option<String>,
+    /// Extra root certificates (PEM) trusted when talking to real servers,
+    /// for private networks and tests. Empty by default.
+    pub extra_upstream_roots: Vec<Vec<u8>>,
+}
+
+impl ProxyConfig {
+    /// Builds a configuration with the default port, limits and mode.
+    pub fn new(data_dir: impl Into<PathBuf>, config_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            port: DEFAULT_PORT,
+            data_dir: data_dir.into(),
+            config_dir: config_dir.into(),
+            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            initial_mode: Mode::Passthrough,
+            initial_set: None,
+            extra_upstream_roots: Vec::new(),
+        }
+    }
+}
+
+/// Home directory of the user, looked up with `get` (an environment lookup):
+/// `HOME` on macOS and Linux, `USERPROFILE` on Windows. Falls back to `.`.
+pub fn home_dir_with(get: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(get)
+        .find(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+/// Home directory of the user, read from the real environment.
+pub fn home_dir() -> PathBuf {
+    home_dir_with(|name| std::env::var_os(name))
+}
+
+/// Default directory for the cache sets: `<home>/.http-proxy/data`.
+pub fn default_data_dir() -> PathBuf {
+    home_dir().join(".http-proxy").join("data")
+}
+
+/// Default directory for the local CA: `<home>/.http-proxy/config`.
+pub fn default_config_dir() -> PathBuf {
+    home_dir().join(".http-proxy").join("config")
+}

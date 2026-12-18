@@ -1,0 +1,302 @@
+//! Decision logic: what to do with each request according to the mode.
+//! See contracts/proxy-behavior.md.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::RwLock;
+
+use bytes::Bytes;
+use hyper::header::HeaderMap;
+use hyper::Method;
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+use crate::api::{Emitter, Event, Source, TrafficEntry, WarningKind};
+use crate::error::CoreError;
+use crate::headers;
+use crate::key::{sha256_hex, RequestKey};
+use crate::mode::Mode;
+use crate::secrets;
+use crate::store::{Kind, RequestInfo, ResponseData, Store, StoredResponse, SCHEMA_VERSION};
+use crate::tls::LocalCa;
+use crate::upstream::{Upstream, UpstreamResponse};
+
+/// Header telling the client where a response came from.
+pub const CACHE_HEADER: &str = "x-proxy-cache";
+
+/// A request received by the proxy.
+#[derive(Debug, Clone)]
+pub struct ProxyRequest {
+    pub method: Method,
+    /// Absolute URL (`http://host/path?query`).
+    pub url: String,
+    pub headers: HeaderMap,
+    pub body: Bytes,
+}
+
+/// The response the proxy gives back.
+#[derive(Debug, Clone)]
+pub struct ProxyResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Bytes,
+}
+
+/// State shared by every connection.
+pub(crate) struct Shared {
+    pub mode: RwLock<Mode>,
+    pub store: Store,
+    pub upstream: Upstream,
+    pub ca: Arc<LocalCa>,
+    pub max_body_bytes: usize,
+    pub emitter: Emitter,
+    pub next_id: AtomicU64,
+}
+
+impl Shared {
+    pub(crate) fn mode(&self) -> Mode {
+        *self.mode.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn set_mode(&self, mode: Mode) {
+        *self.mode.write().unwrap_or_else(|e| e.into_inner()) = mode;
+    }
+}
+
+pub(crate) fn now() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| String::from("1970-01-01T00:00:00Z"))
+}
+
+fn message_response(status: u16, cache_tag: &str, message: &str) -> ProxyResponse {
+    ProxyResponse {
+        status,
+        headers: vec![
+            (
+                "content-type".to_string(),
+                "text/plain; charset=utf-8".to_string(),
+            ),
+            (CACHE_HEADER.to_string(), cache_tag.to_string()),
+        ],
+        body: Bytes::from(message.to_string()),
+    }
+}
+
+fn from_upstream(response: UpstreamResponse) -> ProxyResponse {
+    ProxyResponse {
+        status: response.status,
+        headers: response
+            .headers
+            .into_iter()
+            .filter(|(name, _)| !headers::is_hop_by_hop(name))
+            .collect(),
+        body: response.body,
+    }
+}
+
+fn from_stored(stored: &StoredResponse, tag: &str) -> Result<ProxyResponse, CoreError> {
+    let mut response_headers = headers::filter_response_headers(stored.response.headers.clone());
+    response_headers.push((CACHE_HEADER.to_string(), tag.to_string()));
+    Ok(ProxyResponse {
+        status: stored.response.status,
+        headers: response_headers,
+        body: Bytes::from(stored.response.body_bytes()?),
+    })
+}
+
+/// Handles one request and emits its traffic entry.
+pub(crate) async fn handle(shared: &Shared, request: ProxyRequest) -> ProxyResponse {
+    let mode = shared.mode();
+    let key = RequestKey::compute(request.method.as_str(), &request.url, &request.body);
+    let url_warning = secrets::url_looks_secret(&request.url);
+    let (response, source) = resolve(shared, mode, &request, &key, url_warning).await;
+    shared.emitter.emit(Event::Traffic(TrafficEntry {
+        id: shared.next_id.fetch_add(1, Ordering::Relaxed),
+        method: request.method.to_string(),
+        url: request.url.clone(),
+        status: Some(response.status),
+        source,
+        mode,
+        key: Some(key.to_string()),
+        url_warning,
+        at: now(),
+    }));
+    response
+}
+
+async fn resolve(
+    shared: &Shared,
+    mode: Mode,
+    request: &ProxyRequest,
+    key: &RequestKey,
+    url_warning: bool,
+) -> (ProxyResponse, Source) {
+    match mode {
+        Mode::Record => record(shared, request, key, url_warning).await,
+        Mode::ReplayOnly => replay(shared, key),
+        Mode::CacheFallback => fallback(shared, request, key).await,
+        Mode::Passthrough => forward(shared, request).await,
+    }
+}
+
+async fn send_upstream(
+    shared: &Shared,
+    request: &ProxyRequest,
+) -> Result<UpstreamResponse, CoreError> {
+    shared
+        .upstream
+        .send(
+            &request.method,
+            &request.url,
+            &request.headers,
+            request.body.clone(),
+        )
+        .await
+}
+
+fn network_error(error: &CoreError) -> (ProxyResponse, Source) {
+    (
+        message_response(
+            502,
+            "ERROR",
+            &format!("proxy: network request failed: {error}"),
+        ),
+        Source::Error,
+    )
+}
+
+async fn forward(shared: &Shared, request: &ProxyRequest) -> (ProxyResponse, Source) {
+    match send_upstream(shared, request).await {
+        Ok(response) => (from_upstream(response), Source::Network),
+        Err(e) => network_error(&e),
+    }
+}
+
+async fn fallback(
+    shared: &Shared,
+    request: &ProxyRequest,
+    key: &RequestKey,
+) -> (ProxyResponse, Source) {
+    match send_upstream(shared, request).await {
+        Ok(response) => (from_upstream(response), Source::Network),
+        Err(error) => match served_from_cache(shared, key) {
+            Some(served) => served,
+            None => network_error(&error),
+        },
+    }
+}
+
+async fn record(
+    shared: &Shared,
+    request: &ProxyRequest,
+    key: &RequestKey,
+    url_warning: bool,
+) -> (ProxyResponse, Source) {
+    let upstream = match send_upstream(shared, request).await {
+        Ok(response) => response,
+        Err(e) => return network_error(&e),
+    };
+    if headers::request_has_credentials(&request.headers) {
+        // Principle II: the response to an authenticated request is never cached.
+        tracing::debug!("not storing the response to a request carrying credentials");
+    } else if upstream.body.len() > shared.max_body_bytes {
+        shared.emitter.warn(
+            WarningKind::BodyTooLarge,
+            format!(
+                "response of {} is larger than the limit and was not stored",
+                request.url
+            ),
+        );
+    } else if let Err(e) = store_response(shared, request, key, &upstream, url_warning) {
+        shared.emitter.warn(
+            WarningKind::CommandFailed,
+            format!("could not store response: {e}"),
+        );
+    } else if url_warning {
+        let names = secrets::secret_parameter_names(&request.url).join(", ");
+        shared.emitter.warn(
+            WarningKind::UrlLooksSecret,
+            format!(
+                "{} was stored with parameters that look like secrets: {names}",
+                request.url
+            ),
+        );
+    }
+    (from_upstream(upstream), Source::Network)
+}
+
+fn store_response(
+    shared: &Shared,
+    request: &ProxyRequest,
+    key: &RequestKey,
+    upstream: &UpstreamResponse,
+    url_warning: bool,
+) -> Result<(), CoreError> {
+    let stored = StoredResponse {
+        schema_version: SCHEMA_VERSION,
+        key: key.to_string(),
+        request: RequestInfo {
+            method: request.method.to_string(),
+            url: request.url.clone(),
+            body_sha256: sha256_hex(&request.body),
+        },
+        response: ResponseData::from_parts(
+            upstream.status,
+            headers::filter_response_headers(upstream.headers.clone()),
+            &upstream.body,
+        ),
+        recorded_at: Some(now()),
+        edited_at: None,
+        url_warning,
+    };
+    shared
+        .store
+        .write(&shared.store.active_set(), Kind::Recorded, &stored)
+}
+
+/// Looks the request up in the active set: an edit wins over the recording.
+/// Files are read on every request, so edits made by hand are seen at once.
+fn lookup(shared: &Shared, key: &RequestKey) -> Option<(StoredResponse, Source)> {
+    let set = shared.store.active_set();
+    for (kind, source) in [
+        (Kind::Edited, Source::Override),
+        (Kind::Recorded, Source::Cache),
+    ] {
+        match shared.store.read(&set, kind, key) {
+            Ok(Some(stored)) => return Some((stored, source)),
+            Ok(None) => {}
+            Err(e) => shared
+                .emitter
+                .warn(WarningKind::CorruptEntry, e.to_string()),
+        }
+    }
+    None
+}
+
+/// A stored response ready to be served, if there is one.
+fn served_from_cache(shared: &Shared, key: &RequestKey) -> Option<(ProxyResponse, Source)> {
+    let (stored, source) = lookup(shared, key)?;
+    let tag = if source == Source::Override {
+        "OVERRIDE"
+    } else {
+        "HIT"
+    };
+    from_stored(&stored, tag)
+        .ok()
+        .map(|response| (response, source))
+}
+
+fn replay(shared: &Shared, key: &RequestKey) -> (ProxyResponse, Source) {
+    if let Some(served) = served_from_cache(shared, key) {
+        return served;
+    }
+    (
+        message_response(
+            504,
+            "MISS",
+            "proxy: no cached response for this request (replay mode)",
+        ),
+        Source::Error,
+    )
+}

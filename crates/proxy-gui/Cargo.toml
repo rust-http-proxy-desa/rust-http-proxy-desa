@@ -1,0 +1,16 @@
+[package]
+name = "proxy-gui"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "proxy_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "proxy-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.38.1"
+proxy-core = { version = "0.1.0", path = "../proxy-core" }

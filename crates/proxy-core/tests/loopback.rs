@@ -1,0 +1,60 @@
+use std::net::{IpAddr, Ipv4Addr};
+
+use proxy_core::{Core, Mode, ProxyConfig, StartError};
+
+fn config(dir: &tempfile::TempDir, port: u16) -> ProxyConfig {
+    let mut config = ProxyConfig::new(dir.path().join("data"), dir.path().join("config"));
+    config.port = port;
+    config.initial_mode = Mode::Passthrough;
+    config
+}
+
+#[test]
+fn the_proxy_listens_only_on_127_0_0_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = Core::start(config(&dir, 0), None).unwrap();
+    let addr = handle.local_addr();
+    assert_eq!(addr.ip(), IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)));
+    assert!(addr.ip().is_loopback());
+    handle.shutdown();
+}
+
+#[test]
+fn proxy_config_has_no_field_for_the_listen_address() {
+    // Exhaustive destructuring: adding a host/address field breaks this test
+    // and forces a review against principle I.
+    let dir = tempfile::tempdir().unwrap();
+    let ProxyConfig {
+        port: _,
+        data_dir: _,
+        config_dir: _,
+        max_body_bytes: _,
+        initial_mode: _,
+        initial_set: _,
+        extra_upstream_roots: _,
+    } = config(&dir, 0);
+}
+
+#[test]
+fn a_port_in_use_is_a_clean_start_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = Core::start(config(&dir, 0), None).unwrap();
+    let port = first.local_addr().port();
+    let dir2 = tempfile::tempdir().unwrap();
+    match Core::start(config(&dir2, port), None) {
+        Err(StartError::PortInUse(p)) => assert_eq!(p, port),
+        Err(other) => panic!("unexpected error: {other}"),
+        Ok(_) => panic!("second listener must not start"),
+    }
+    first.shutdown();
+}
+
+#[test]
+fn shutdown_stops_the_listener_and_emits_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = Core::start(config(&dir, 0), None).unwrap();
+    let addr = handle.local_addr();
+    assert!(std::net::TcpStream::connect(addr).is_ok());
+    handle.shutdown();
+    assert!(std::net::TcpStream::connect(addr).is_err());
+}
