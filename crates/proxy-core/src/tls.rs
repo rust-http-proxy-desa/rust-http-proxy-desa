@@ -22,6 +22,7 @@ use crate::error::{CoreError, Result};
 const CA_DIR: &str = "ca";
 const CERT_FILE: &str = "ca-cert.pem";
 const KEY_FILE: &str = "ca-key.pem";
+const LOCK_FILE: &str = ".lock";
 const CA_VALID_DAYS: i64 = 3650;
 // Some clients reject leaf certificates valid for more than ~398 days.
 const LEAF_VALID_DAYS: i64 = 397;
@@ -71,23 +72,19 @@ impl LocalCa {
         let key_path = dir.join(KEY_FILE);
         if !(cert_path.is_file() && key_path.is_file()) {
             fs::create_dir_all(&dir)?;
-            let key = KeyPair::generate().map_err(tls_error)?;
-            let mut params = CertificateParams::new(Vec::<String>::new()).map_err(tls_error)?;
-            let mut name = DistinguishedName::new();
-            name.push(DnType::CommonName, "HTTP cache proxy local CA");
-            name.push(
-                DnType::OrganizationName,
-                "http-proxy (local, generated on this machine)",
-            );
-            params.distinguished_name = name;
-            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-            params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-            params.not_before = OffsetDateTime::now_utc() - Duration::days(1);
-            params.not_after = OffsetDateTime::now_utc() + Duration::days(CA_VALID_DAYS);
-            let cert = params.self_signed(&key).map_err(tls_error)?;
-            // The key is written first: a certificate without a key is useless.
-            write_private(&key_path, key.serialize_pem().as_bytes())?;
-            write_private(&cert_path, cert.pem().as_bytes())?;
+            // Instances starting for the first time at once (CLI and GUI, or
+            // parallel tests) must not each write their own key/certificate
+            // pair: the first one in creates the CA, the others reuse it. The
+            // lock is released when `lock` is dropped, or when the process dies.
+            let lock = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(dir.join(LOCK_FILE))?;
+            lock.lock()?;
+            if !(cert_path.is_file() && key_path.is_file()) {
+                Self::create(&key_path, &cert_path)?;
+            }
         }
         let cert_pem = fs::read_to_string(&cert_path)?;
         let key = KeyPair::from_pem(&fs::read_to_string(&key_path)?).map_err(tls_error)?;
@@ -98,6 +95,28 @@ impl LocalCa {
             issuer,
             configs: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Generates a new CA and writes it; the caller holds the creation lock.
+    fn create(key_path: &Path, cert_path: &Path) -> Result<()> {
+        let key = KeyPair::generate().map_err(tls_error)?;
+        let mut params = CertificateParams::new(Vec::<String>::new()).map_err(tls_error)?;
+        let mut name = DistinguishedName::new();
+        name.push(DnType::CommonName, "HTTP cache proxy local CA");
+        name.push(
+            DnType::OrganizationName,
+            "http-proxy (local, generated on this machine)",
+        );
+        params.distinguished_name = name;
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        params.not_before = OffsetDateTime::now_utc() - Duration::days(1);
+        params.not_after = OffsetDateTime::now_utc() + Duration::days(CA_VALID_DAYS);
+        let cert = params.self_signed(&key).map_err(tls_error)?;
+        // The key is written first: a certificate without a key is useless.
+        write_private(key_path, key.serialize_pem().as_bytes())?;
+        write_private(cert_path, cert.pem().as_bytes())?;
+        Ok(())
     }
 
     /// Public certificate in PEM, the only part that is ever exported.

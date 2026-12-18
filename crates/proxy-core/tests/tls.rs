@@ -23,6 +23,36 @@ fn the_ca_is_created_once_and_reused() {
     );
 }
 
+#[test]
+fn concurrent_first_starts_share_one_consistent_ca() {
+    // Two instances starting for the first time (CLI and GUI, or parallel
+    // tests) must not each write their own key/certificate pair.
+    for _ in 0..5 {
+        let dir = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let path = dir.path().to_path_buf();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    LocalCa::load_or_create(&path).map(|ca| ca.cert_pem().to_string())
+                })
+            })
+            .collect();
+        let certs: Vec<String> = threads
+            .into_iter()
+            .map(|t| t.join().unwrap().expect("loading the CA must not fail"))
+            .collect();
+        assert!(
+            certs.windows(2).all(|pair| pair[0] == pair[1]),
+            "every instance must end up with the same CA"
+        );
+        let stored = std::fs::read_to_string(dir.path().join("ca/ca-cert.pem")).unwrap();
+        assert_eq!(stored, certs[0]);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn the_private_key_is_owner_only_and_outside_the_cache() {

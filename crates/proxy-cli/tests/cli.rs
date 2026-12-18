@@ -50,6 +50,8 @@ fn a_busy_port_exits_with_code_2() {
     let (code, _, stderr) = output(&[
         "--data-dir",
         dir.path().to_str().unwrap(),
+        "--config-dir",
+        dir.path().join("config").to_str().unwrap(),
         "run",
         "--port",
         &port,
@@ -65,6 +67,8 @@ fn run_announces_the_loopback_address_and_can_be_stopped() {
         .args([
             "--data-dir",
             dir.path().to_str().unwrap(),
+            "--config-dir",
+            dir.path().join("config").to_str().unwrap(),
             "run",
             "--port",
             "0",
