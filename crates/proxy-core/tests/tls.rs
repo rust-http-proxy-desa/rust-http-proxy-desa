@@ -68,7 +68,10 @@ async fn https_is_recorded_and_replayed_through_the_local_ca() {
 
     let url = upstream.url("/json?page=1");
     let real = client.get(&url).send().await.unwrap();
-    assert_eq!(real.status(), 200);
+    let status = real.status();
+    if status != 200 {
+        panic!("expected 200, got {status}: {}", real.text().await.unwrap());
+    }
     assert_eq!(real.headers()["x-upstream"], "yes");
     let real_body = real.text().await.unwrap();
     assert_eq!(real_body, "{\"items\":[1,2]}");
@@ -100,7 +103,14 @@ async fn https_works_in_fallback_passthrough_and_with_edits() {
     let proxy = start(Mode::Record, &upstream_ca);
     let client = proxy.client_trusting(proxy.handle.ca_certificate_pem().as_bytes());
     let url = upstream.url("/json");
-    client.get(&url).send().await.unwrap();
+    let first = client.get(&url).send().await.unwrap();
+    let status = first.status();
+    if status != 200 {
+        panic!(
+            "expected 200, got {status}: {}",
+            first.text().await.unwrap()
+        );
+    }
 
     // Edit the stored response and read it back over HTTPS.
     proxy.handle.send(Command::ListResponses).unwrap();
