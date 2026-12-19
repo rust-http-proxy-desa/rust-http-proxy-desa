@@ -5,5 +5,6 @@
 
 pub mod app;
 pub mod editor;
+pub mod report;
 pub mod state;
 pub mod views;

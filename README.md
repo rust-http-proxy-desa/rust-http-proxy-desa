@@ -94,6 +94,21 @@ ese tráfico; la interfaz avisa cuando un cliente rechaza el certificado.
 - Dos peticiones son la misma si coinciden método, dirección completa y cuerpo; las cabeceras
   no cuentan.
 
+## Si la interfaz no abre
+
+Si `proxy-gui` se cierra sin mostrar nada, el motivo queda en
+`~/.http-proxy/config/proxy-gui.log` (en Windows,
+`C:\Users\<usuario>\.http-proxy\config\proxy-gui.log`). En Windows, además, aparece un
+cuadro de diálogo con el error.
+
+Lo más habitual es que no haya una tarjeta gráfica compatible, por ejemplo en una máquina
+virtual sin aceleración 3D o por Escritorio remoto. Activa la aceleración 3D o prueba otro
+backend gráfico con la variable `WGPU_BACKEND` (`dx12`, `vulkan` u `opengl`):
+
+```powershell
+$env:WGPU_BACKEND="opengl"; .\proxy-gui.exe
+```
+
 ## Desarrollo
 
 ```bash
