@@ -249,3 +249,43 @@ fn a_body_that_is_not_json_has_no_tools() {
     assert!(!text.contains("Dar formato"), "{text}");
     assert!(!text.contains("JSON válido"), "{text}");
 }
+
+#[test]
+fn a_json_too_deep_to_indent_says_so_instead_of_doing_nothing() {
+    let deep = format!("{}1{}", "[".repeat(8_000), "]".repeat(8_000));
+    let mut screen = editable();
+    open_form(&mut screen);
+    screen.drafts.response.as_mut().unwrap().body = deep.clone();
+    screen.frame(Vec::new());
+    assert!(screen.text().contains("JSON válido"), "it is valid");
+    assert!(!screen.text().contains("demasiado anidado"));
+
+    assert!(screen.click("Dar formato"));
+    assert_eq!(
+        screen.drafts.response.as_ref().unwrap().body,
+        deep,
+        "the text is left as it was"
+    );
+    screen.frame(Vec::new());
+    assert!(
+        screen
+            .text()
+            .contains("No se puede dar sangría: el JSON está demasiado anidado"),
+        "{}",
+        &screen.text()[..screen.text().len().min(600)]
+    );
+
+    // Compacting has nothing to change here, so the notice stays; typing
+    // makes it another text and the notice goes.
+    assert!(screen.click("Compactar"));
+    screen.frame(Vec::new());
+    assert!(screen.text().contains("demasiado anidado"));
+    screen.drafts.response.as_mut().unwrap().body = "[[1]]".into();
+    screen.frame(Vec::new());
+    assert!(!screen.text().contains("demasiado anidado"));
+    assert!(screen.click("Dar formato"));
+    assert_eq!(
+        screen.drafts.response.as_ref().unwrap().body,
+        "[\n  [\n    1\n  ]\n]"
+    );
+}

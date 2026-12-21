@@ -291,3 +291,33 @@ fn a_big_document_is_not_quadratic() {
         started.elapsed()
     );
 }
+
+// --- very deep documents ---
+
+fn nested(depth: usize) -> String {
+    format!("{}1{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+#[test]
+fn the_checker_has_no_depth_limit_and_never_runs_out_of_stack() {
+    // 200 000 levels would overflow a recursive parser.
+    let text = nested(200_000);
+    assert_eq!(check(&text), Ok(()));
+    let covered: usize = tokens(&text).iter().map(|t| t.end - t.start).sum();
+    assert_eq!(covered, text.len());
+    // Compacting only drops blanks, so it stays linear however deep.
+    assert_eq!(compact(&text), Some(text));
+}
+
+#[test]
+fn pretty_gives_up_when_the_indentation_alone_would_be_huge() {
+    // 16 KB of input, 128 MB of indentation: the text is left as it is.
+    let text = nested(8_000);
+    assert_eq!(check(&text), Ok(()));
+    assert_eq!(pretty(&text), None);
+    // Just below the limit it still works, and the result is the same text.
+    let text = nested(1_000);
+    let got = pretty(&text).expect("2 MB is fine");
+    assert_eq!(compact(&got).unwrap(), text);
+    assert!(got.len() < proxy_core::jsontext::MAX_PRETTY_BYTES);
+}

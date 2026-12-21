@@ -11,7 +11,8 @@ use crate::body_text::{
     display_level, estimate_rows, size_text, split_blocks, visible_blocks, BodyKind, DisplayLevel,
 };
 use crate::json_style::{
-    self, describe_status, reformat, tools_enabled, Format, JsonAnalysis, JsonStatus,
+    self, describe_status, is_unindentable, mark_unindentable, reformat, tools_enabled, Format,
+    JsonAnalysis, JsonStatus,
 };
 
 /// What drawing a body showed, for the tests and for the caller.
@@ -55,6 +56,9 @@ pub fn show_json_tools(ui: &mut egui::Ui, id: &str, text: &mut String, kind: Bod
         JsonStatus::Valid => crate::theme::SUCCESS,
         JsonStatus::Invalid { .. } => crate::theme::DANGER,
     };
+    let unindentable = is_unindentable(ui, id, text);
+    // The memory is keyed by this `ui`, not by the row inside it.
+    let mut failed_to_indent = false;
     ui.horizontal_wrapped(|ui| {
         for (name, format) in [
             ("Dar formato", Format::Pretty),
@@ -64,13 +68,27 @@ pub fn show_json_tools(ui: &mut egui::Ui, id: &str, text: &mut String, kind: Bod
                 .add_enabled(enabled, egui::Button::new(name))
                 .on_disabled_hover_text(&notice);
             if button.clicked() {
-                if let Some(changed) = reformat(text, format) {
-                    *text = changed;
+                match reformat(text, format) {
+                    Some(changed) => *text = changed,
+                    // Only indenting can fail on a valid JSON: say so.
+                    None => failed_to_indent = true,
                 }
             }
         }
         ui.label(egui::RichText::new(&notice).small().color(color));
+        if unindentable {
+            ui.label(
+                egui::RichText::new(
+                    "No se puede dar sangría: el JSON está demasiado anidado y el resultado sería enorme.",
+                )
+                .small()
+                .color(crate::theme::WARNING),
+            );
+        }
     });
+    if failed_to_indent {
+        mark_unindentable(ui, id, text);
+    }
 }
 
 /// The notice that says a text is shown without colours because of its size.

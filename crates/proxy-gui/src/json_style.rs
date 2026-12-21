@@ -184,6 +184,19 @@ pub fn tools_enabled(kind: BodyKind, status: &JsonStatus) -> bool {
     kind == BodyKind::Json && *status == JsonStatus::Valid
 }
 
+/// Notes that «Dar formato» could not indent `text` (valid, but its
+/// indentation would be enormous). The note holds while the text is the same.
+pub fn mark_unindentable(ui: &Ui, id: &str, text: &str) {
+    let slot = ui.make_persistent_id((id, "json-unindentable"));
+    ui.data_mut(|data| data.insert_temp(slot, fingerprint(text)));
+}
+
+/// Whether [`mark_unindentable`] was called for this very text.
+pub fn is_unindentable(ui: &Ui, id: &str, text: &str) -> bool {
+    let slot = ui.make_persistent_id((id, "json-unindentable"));
+    ui.data(|data| data.get_temp::<u64>(slot)) == Some(fingerprint(text))
+}
+
 /// The status of a body, kept between frames: it is worked out once per change
 /// of the text, however many times the notice and the buttons ask for it
 /// (research D10).

@@ -182,7 +182,8 @@ Detalles del editor:
 - Un cuerpo JSON se colorea mientras lo escribes, aunque todavía esté a medias (por encima de
   512 KiB se edita como texto plano, sin colores).
 - En un cuerpo JSON, *Dar formato* lo reindenta y *Compactar* lo deja en una línea; solo cambian
-  los espacios, no el orden de las claves ni los valores. Junto a los botones, un aviso dice
+  los espacios, no el orden de las claves ni los valores (un JSON anidado a miles de niveles no
+  se puede indentar: la interfaz lo dice y lo deja como está). Junto a los botones, un aviso dice
   si el JSON es válido o dónde falla («JSON no válido: línea 3, columna 7 — …»). **Un JSON
   inválido se puede guardar igualmente**: el aviso no lo impide.
 - Si hay cambios sin guardar y vas a otra entrada, a otro conjunto, a otra pantalla o borras el

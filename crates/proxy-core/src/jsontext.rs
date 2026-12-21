@@ -187,8 +187,15 @@ fn indent(out: &mut String, depth: usize) {
     }
 }
 
+/// The most [`pretty`] will write. Indenting costs two spaces per level on
+/// every line, so a deeply nested document grows with the square of its depth
+/// (16 KB nested 8 000 levels would become 128 MB); past this size the text is
+/// left as it is instead of eating the memory of the app.
+pub const MAX_PRETTY_BYTES: usize = 32 * 1024 * 1024;
+
 /// Re-indents valid JSON with two spaces per level, `": "` after each key and
-/// empty `{}` and `[]` on one line. `None` when `text` is not valid JSON.
+/// empty `{}` and `[]` on one line. `None` when `text` is not valid JSON or the
+/// result would be larger than [`MAX_PRETTY_BYTES`].
 pub fn pretty(text: &str) -> Option<String> {
     check(text).ok()?;
     let pieces = significant(text);
@@ -196,6 +203,9 @@ pub fn pretty(text: &str) -> Option<String> {
     let mut depth = 0usize;
     let mut i = 0;
     while i < pieces.len() {
+        if out.len() > MAX_PRETTY_BYTES {
+            return None;
+        }
         let (kind, piece) = pieces[i];
         if kind != TokenKind::Punct {
             out.push_str(piece);
