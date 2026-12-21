@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 use crate::api::{Emitter, Event, Source, TrafficEntry, WarningKind};
 use crate::error::CoreError;
 use crate::headers;
+use crate::inspector::{Exchange, Inspector, Message};
 use crate::key::{sha256_hex, RequestKey};
 use crate::mode::Mode;
 use crate::secrets;
@@ -56,6 +57,8 @@ pub(crate) struct Shared {
     pub ca: Arc<LocalCa>,
     pub max_body_bytes: usize,
     pub emitter: Emitter,
+    /// Recent requests and responses, in memory only.
+    pub inspector: Inspector,
     pub next_id: AtomicU64,
     /// Port the listener is bound to (`0` until it is bound).
     pub listen_port: AtomicU16,
@@ -111,15 +114,33 @@ pub(crate) fn loop_response() -> ProxyResponse {
     )
 }
 
+/// Keeps the exchange of a traffic entry in the inspector. It must be called
+/// before the entry is emitted, so a client that sees the entry can ask for it.
+fn inspect(shared: &Shared, entry: &TrafficEntry, request: Message, response: &ProxyResponse) {
+    shared.inspector.record(Exchange {
+        id: entry.id,
+        method: entry.method.clone(),
+        url: entry.url.clone(),
+        mode: entry.mode,
+        source: entry.source,
+        key: entry.key.clone(),
+        at: entry.at.clone(),
+        status: response.status,
+        request,
+        response: Message::from_response(&response.headers, &response.body),
+    });
+}
+
 /// Emits the traffic entry of a request the proxy answered by itself, without
-/// going through the engine (no target, loop).
+/// going through the engine (no target, loop). Its body was not read.
 pub(crate) fn emit_local_error(
     shared: &Shared,
     method: &Method,
     url: &str,
+    headers: &HeaderMap,
     response: &ProxyResponse,
 ) {
-    shared.emitter.emit(Event::Traffic(TrafficEntry {
+    let entry = TrafficEntry {
         id: shared.next_id.fetch_add(1, Ordering::Relaxed),
         method: method.to_string(),
         url: url.to_string(),
@@ -129,7 +150,14 @@ pub(crate) fn emit_local_error(
         key: None,
         url_warning: false,
         at: now(),
-    }));
+    };
+    inspect(
+        shared,
+        &entry,
+        Message::from_request(headers, &Bytes::new()),
+        response,
+    );
+    shared.emitter.emit(Event::Traffic(entry));
 }
 
 fn from_upstream(response: UpstreamResponse) -> ProxyResponse {
@@ -160,7 +188,7 @@ pub(crate) async fn handle(shared: &Shared, request: ProxyRequest) -> ProxyRespo
     let key = RequestKey::compute(request.method.as_str(), &request.url, &request.body);
     let url_warning = secrets::url_looks_secret(&request.url);
     let (response, source) = resolve(shared, mode, &request, &key, url_warning).await;
-    shared.emitter.emit(Event::Traffic(TrafficEntry {
+    let entry = TrafficEntry {
         id: shared.next_id.fetch_add(1, Ordering::Relaxed),
         method: request.method.to_string(),
         url: request.url.clone(),
@@ -170,7 +198,14 @@ pub(crate) async fn handle(shared: &Shared, request: ProxyRequest) -> ProxyRespo
         key: Some(key.to_string()),
         url_warning,
         at: now(),
-    }));
+    };
+    inspect(
+        shared,
+        &entry,
+        Message::from_request(&request.headers, &request.body),
+        &response,
+    );
+    shared.emitter.emit(Event::Traffic(entry));
     response
 }
 

@@ -13,6 +13,7 @@ use crate::commands::handle_command;
 use crate::config::ProxyConfig;
 use crate::engine::Shared;
 use crate::error::CoreError;
+use crate::inspector::Inspector;
 use crate::server;
 use crate::store::Store;
 use crate::tls::LocalCa;
@@ -111,6 +112,7 @@ impl Core {
             ca,
             max_body_bytes: config.max_body_bytes,
             emitter,
+            inspector: Inspector::default(),
             next_id: AtomicU64::new(1),
             listen_port: AtomicU16::new(0),
         });

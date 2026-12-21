@@ -130,6 +130,26 @@ las peticiones en modo proxy clásico siguen verificando el certificado.
 - Las cabeceras `Origin` y `Referer` de tu app se reenvían tal cual al servidor real.
 - La cabecera `Location` de una redirección no se reescribe: apunta al servidor real.
 
+## Inspeccionar el tráfico
+
+Haz clic en cualquier entrada de la columna **Tráfico** y el panel central muestra la
+**petición y la respuesta** completas: método, dirección, estado, cabeceras y cuerpo de cada
+una, con botón *Copiar* para el cuerpo. Sirve en **todos los modos**, también en *Pasar* y con
+peticiones autenticadas, que no se guardan en la caché.
+
+- El inspector **vive solo en memoria**: no escribe nada en disco y se vacía al cerrar la app.
+  Recuerda las últimas 1000 peticiones (y como mucho 64 MB de cuerpos); de una más antigua
+  dirá que ya no está disponible. Un cuerpo de más de 8 MB se corta y se avisa.
+- Los valores de `Authorization`, `Cookie`, `Set-Cookie` y similares **nunca entran**: la
+  cabecera aparece con «oculto» en lugar de su valor.
+- La respuesta es la que dio el servidor (o la caché), **sin** las cabeceras CORS que el proxy
+  añade para las apps locales.
+- Si el cuerpo venía comprimido (`gzip`, `deflate` o `br`) se muestra descomprimido; el JSON se
+  muestra con sangría, sin cambiar el orden de sus claves. Otras compresiones (`zstd`) y los
+  cuerpos binarios se indican, pero no se pueden mostrar como texto.
+- Si la petición también está en *Respuestas guardadas*, el botón *Abrir en respuestas
+  guardadas* salta a ella para editarla.
+
 ## Editar una respuesta
 
 Desde la interfaz: selecciona una respuesta, cambia estado, cabeceras o cuerpo y pulsa
@@ -167,6 +187,7 @@ ese tráfico; la interfaz avisa cuando un cliente rechaza el certificado.
 
 - **No se guarda**: cookies, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, ni las
   cabeceras ni el cuerpo de las **peticiones** (solo método, dirección y un hash del cuerpo).
+  (El [inspector](#inspeccionar-el-tráfico) sí muestra la petición completa, pero solo en memoria.)
   Las respuestas a peticiones que llevan cookies o autorización tampoco se guardan.
 - **Sí se guarda tal cual**: la dirección completa, incluidos los parámetros
   (`?api_key=...`), porque forman parte de la identidad de la petición. La interfaz marca con ⚠

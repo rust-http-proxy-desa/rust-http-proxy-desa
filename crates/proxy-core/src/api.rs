@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 
+use crate::inspector::Exchange;
 use crate::mode::Mode;
 use crate::store::StoredResponse;
 use crate::targets::{Target, TargetError};
@@ -71,6 +72,8 @@ pub enum Command {
     DeleteSet(String),
     ListResponses,
     GetResponse(String),
+    /// Asks for the request and response of the traffic entry with this id.
+    GetExchange(u64),
     SaveOverride {
         key: String,
         response: Box<StoredResponse>,
@@ -125,6 +128,12 @@ pub enum Event {
         key: String,
         recorded: Option<Box<StoredResponse>>,
         edited: Option<Box<StoredResponse>>,
+    },
+    /// Answer to [`Command::GetExchange`]; `None` when the exchange is no
+    /// longer kept (the inspector only remembers the most recent ones).
+    ExchangeDetail {
+        id: u64,
+        exchange: Option<Box<Exchange>>,
     },
     OverrideRejected {
         key: String,

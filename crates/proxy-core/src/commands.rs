@@ -241,6 +241,10 @@ pub(crate) fn handle_command(shared: &Shared, command: Command) {
                 emit_detail(shared, &key);
             }
         }
+        Command::GetExchange(id) => shared.emitter.emit(Event::ExchangeDetail {
+            id,
+            exchange: shared.inspector.get(id).map(Box::new),
+        }),
         Command::DeleteResponse(key) => {
             let Some(key) = parse_key(shared, &key) else {
                 return;

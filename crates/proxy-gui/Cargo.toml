@@ -20,4 +20,5 @@ time = { version = "0.3.55", features = ["formatting"] }
 windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+bytes = "1.12.2"
 tempfile = "3.27.0"

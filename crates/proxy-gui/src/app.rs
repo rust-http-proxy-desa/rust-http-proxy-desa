@@ -7,12 +7,12 @@ use proxy_core::api::Command;
 use proxy_core::{Core, CoreHandle, Mode, ProxyConfig};
 
 use crate::editor::EditorState;
-use crate::state::{describe_start_error, AppState, Screen};
+use crate::state::{describe_start_error, AppState, Inspected, Screen};
 use crate::theme;
 use crate::views::sets::SetsPanel;
 use crate::views::status::CaPanel;
 use crate::views::targets::TargetsPanel;
-use crate::views::{mode_bar, responses, status, traffic};
+use crate::views::{exchange, mode_bar, responses, status, traffic};
 
 /// Widest the settings page grows; beyond that the margins do.
 const SETTINGS_WIDTH: f32 = 720.0;
@@ -128,13 +128,17 @@ impl ProxyApp {
                     .default_size(height * 0.55)
                     .show(ui, |ui| {
                         ui.strong("Tráfico");
-                        traffic::show(ui, &mut self.state);
+                        commands.extend(traffic::show(ui, &mut self.state));
                     });
                 ui.strong("Respuestas guardadas");
                 commands.extend(responses::show_list(ui, &mut self.state));
             });
         egui::CentralPanel::default().show(ui, |ui| {
-            commands.extend(responses::show_detail(ui, &self.state, &mut self.editor));
+            if matches!(self.state.inspected, Inspected::Nothing) {
+                commands.extend(responses::show_detail(ui, &self.state, &mut self.editor));
+            } else {
+                commands.extend(exchange::show(ui, &mut self.state));
+            }
         });
     }
 

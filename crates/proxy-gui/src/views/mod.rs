@@ -2,6 +2,7 @@
 //! and returns the commands the user triggered.
 
 pub mod editor;
+pub mod exchange;
 pub mod mode_bar;
 pub mod responses;
 pub mod sets;

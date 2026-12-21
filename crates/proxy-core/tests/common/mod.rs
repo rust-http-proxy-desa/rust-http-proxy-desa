@@ -18,6 +18,13 @@ use proxy_core::{Core, CoreHandle, Mode, ProxyConfig};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+/// The JSON the fake upstream sends compressed on `/gzip` and `/brotli`. Its
+/// keys are not in alphabetical order on purpose.
+pub const COMPRESSED_JSON: &str = r#"{"b":[2,3],"a":{"x":"1,2"}}"#;
+/// [`COMPRESSED_JSON`] compressed with brotli.
+pub const COMPRESSED_JSON_BROTLI_HEX: &str =
+    "0b0d807b2262223a5b322c335d2c2261223a7b2278223a22312c32227d7d03";
+
 /// A server standing in for the real internet.
 pub struct FakeUpstream {
     pub addr: SocketAddr,
@@ -92,6 +99,29 @@ async fn respond(
             .header("content-type", "text/plain")
             .body(Full::new(Bytes::from_static(b"cookie set"))),
         "/binary" => builder.body(Full::new(Bytes::from_static(&[0xff, 0xfe, 0x00, 0x01]))),
+        // The same JSON, compressed the way a CDN would.
+        "/gzip" => {
+            use std::io::Write;
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(COMPRESSED_JSON.as_bytes()).unwrap();
+            builder
+                .header("content-type", "application/json")
+                .header("content-encoding", "gzip")
+                .body(Full::new(Bytes::from(encoder.finish().unwrap())))
+        }
+        "/brotli" => builder
+            .header("content-type", "application/json")
+            .header("content-encoding", "br")
+            .body(Full::new(Bytes::from(
+                hex::decode(COMPRESSED_JSON_BROTLI_HEX).unwrap(),
+            ))),
+        "/zstd" => builder
+            .header("content-type", "application/json")
+            .header("content-encoding", "zstd")
+            .body(Full::new(Bytes::from_static(&[
+                0x28, 0xb5, 0x2f, 0xfd, 0x00,
+            ]))),
         "/big" => {
             let n: usize = query
                 .strip_prefix("n=")

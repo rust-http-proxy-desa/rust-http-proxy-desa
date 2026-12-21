@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
+use hyper::header::HeaderMap;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
@@ -133,7 +134,12 @@ fn is_relative(uri: &Uri) -> bool {
 
 /// Completes a relative request with the target of the active set that covers
 /// it. When the proxy itself must answer (no target, loop), returns that answer.
-fn route(shared: &Shared, method: &Method, uri: &Uri) -> Result<Resolved, ProxyResponse> {
+fn route(
+    shared: &Shared,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Result<Resolved, ProxyResponse> {
     let set = shared.store.active_set();
     let path_and_query = uri.path_and_query().map_or("/", |p| p.as_str());
     let list = shared.store.read_targets(&set).unwrap_or_else(|e| {
@@ -144,12 +150,12 @@ fn route(shared: &Shared, method: &Method, uri: &Uri) -> Result<Resolved, ProxyR
     });
     let Some(resolved) = targets::resolve(&list, path_and_query) else {
         let response = engine::no_target_response(&set);
-        engine::emit_local_error(shared, method, path_and_query, &response);
+        engine::emit_local_error(shared, method, path_and_query, headers, &response);
         return Err(response);
     };
     if targets::points_to_own_proxy(&resolved.url, shared.listen_port.load(Ordering::Relaxed)) {
         let response = engine::loop_response();
-        engine::emit_local_error(shared, method, &resolved.url, &response);
+        engine::emit_local_error(shared, method, &resolved.url, headers, &response);
         return Err(response);
     }
     Ok(resolved)
@@ -182,10 +188,12 @@ async fn handle_request(
             let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
             (format!("https://{authority}{path}"), true, false)
         }
-        None if is_relative(&parts.uri) => match route(&shared, &parts.method, &parts.uri) {
-            Ok(resolved) => (resolved.url, resolved.verify_tls, true),
-            Err(response) => return finish(response, cors_origin.as_ref()),
-        },
+        None if is_relative(&parts.uri) => {
+            match route(&shared, &parts.method, &parts.uri, &parts.headers) {
+                Ok(resolved) => (resolved.url, resolved.verify_tls, true),
+                Err(response) => return finish(response, cors_origin.as_ref()),
+            }
+        }
         None => {
             if parts.uri.scheme().is_none() || parts.uri.authority().is_none() {
                 return plain(

@@ -1,6 +1,7 @@
 //! State of the interface and the rules to update it from core events.
 
 use proxy_core::api::{Command, Event, ResponseSummary, Source, TrafficEntry, WarningKind};
+use proxy_core::inspector::{BodyView, Exchange};
 use proxy_core::store::StoredResponse;
 use proxy_core::targets::{Target, TargetError};
 use proxy_core::{Mode, StartError};
@@ -33,6 +34,38 @@ pub struct Detail {
     pub edited: Option<StoredResponse>,
 }
 
+/// A request and its response, with the bodies already turned into text so
+/// that drawing a frame costs nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExchangeView {
+    pub exchange: Exchange,
+    pub request_body: BodyView,
+    pub response_body: BodyView,
+}
+
+impl ExchangeView {
+    pub fn new(exchange: Exchange) -> Self {
+        Self {
+            request_body: exchange.request.view(),
+            response_body: exchange.response.view(),
+            exchange,
+        }
+    }
+}
+
+/// The traffic entry whose request and response are shown in the inspector.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Inspected {
+    /// No traffic entry is selected.
+    #[default]
+    Nothing,
+    /// Selected; the core has not answered yet.
+    Loading(u64),
+    Ready(Box<ExchangeView>),
+    /// The core no longer remembers it.
+    Gone(u64),
+}
+
 /// Which screen is shown below the mode bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Screen {
@@ -55,6 +88,9 @@ pub struct AppState {
     pub responses: Vec<ResponseSummary>,
     pub selected: Option<String>,
     pub detail: Option<Detail>,
+    /// The traffic entry open in the inspector; it replaces the stored
+    /// response in the detail panel while it is set.
+    pub inspected: Inspected,
     pub messages: Vec<UiMessage>,
     pub filter: String,
     /// Targets of the active set.
@@ -127,6 +163,7 @@ impl AppState {
             responses: Vec::new(),
             selected: None,
             detail: None,
+            inspected: Inspected::Nothing,
             messages: Vec::new(),
             filter: String::new(),
             targets: Vec::new(),
@@ -156,7 +193,26 @@ impl AppState {
     pub fn select(&mut self, key: &str) -> Command {
         self.selected = Some(key.to_string());
         self.detail = None;
+        self.inspected = Inspected::Nothing;
         Command::GetResponse(key.to_string())
+    }
+
+    /// Opens a traffic entry in the inspector; returns the command that loads
+    /// its request and response.
+    pub fn inspect(&mut self, id: u64) -> Command {
+        self.selected = None;
+        self.detail = None;
+        self.inspected = Inspected::Loading(id);
+        Command::GetExchange(id)
+    }
+
+    /// Id of the traffic entry open in the inspector, if any.
+    pub fn inspected_id(&self) -> Option<u64> {
+        match &self.inspected {
+            Inspected::Nothing => None,
+            Inspected::Loading(id) | Inspected::Gone(id) => Some(*id),
+            Inspected::Ready(view) => Some(view.exchange.id),
+        }
     }
 
     /// Clears the selection.
@@ -236,6 +292,16 @@ impl AppState {
                         recorded: recorded.map(|b| *b),
                         edited: edited.map(|b| *b),
                     });
+                }
+                Vec::new()
+            }
+            Event::ExchangeDetail { id, exchange } => {
+                // An answer for an entry the user has already left is ignored.
+                if self.inspected_id() == Some(id) {
+                    self.inspected = match exchange {
+                        Some(exchange) => Inspected::Ready(Box::new(ExchangeView::new(*exchange))),
+                        None => Inspected::Gone(id),
+                    };
                 }
                 Vec::new()
             }

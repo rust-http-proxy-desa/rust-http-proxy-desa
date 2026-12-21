@@ -10,6 +10,7 @@ pub mod cors;
 pub mod engine;
 pub mod error;
 pub mod headers;
+pub mod inspector;
 pub mod key;
 pub mod mode;
 pub mod secrets;
