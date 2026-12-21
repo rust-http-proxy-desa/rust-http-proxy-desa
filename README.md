@@ -48,7 +48,87 @@ Los datos viven en `~/.http-proxy/data` y la CA en `~/.http-proxy/config`
 ## Conjuntos
 
 Las respuestas se organizan en **conjuntos con nombre** (por ejemplo, uno por proyecto). Solo
-hay uno activo y cada petición se guarda y se busca únicamente en él.
+hay uno activo y cada petición se guarda y se busca únicamente en él. Los **destinos** (ver
+más abajo) también pertenecen al conjunto: al cambiar de conjunto cambian los destinos.
+
+## Usar el proxy como dirección base de tu SPA
+
+Además del modo proxy clásico, puedes apuntar tu app al proxy **como si fuera el servidor**:
+usa `http://127.0.0.1:8080` como dirección base de tu API (por ejemplo, el `baseURL` de axios
+o `VITE_API_URL` en una SPA de Vue) y el proxy completa cada petición con el **destino** que
+le hayas configurado. La barra de estado de la interfaz muestra la dirección exacta
+(«Usa en tu app: …») con un botón *Copiar*.
+
+Usa `127.0.0.1` y no `localhost`: el proxy escucha solo en IPv4 y en algunos sistemas
+`localhost` se resuelve primero a `::1`.
+
+### Destinos
+
+Un destino une un **prefijo** de ruta con la **dirección** de un servidor real. Se gestionan
+en el panel *Destinos* de la interfaz (añadir, editar, borrar); el cambio vale desde la
+petición siguiente, sin reiniciar. Puede haber uno o varios por conjunto:
+
+| Prefijo | Dirección | Tu app pide | El proxy pide |
+|---------|-----------|-------------|---------------|
+| `/` | `https://api.ejemplo.com` | `/users?page=2` | `https://api.ejemplo.com/users?page=2` |
+| `/api` | `https://api.ejemplo.com` | `/api/users` | `https://api.ejemplo.com/users` |
+| `/auth` | `https://auth.ejemplo.com/v2` | `/auth/login` | `https://auth.ejemplo.com/v2/login` |
+
+- Se quita el prefijo y el resto de la ruta, con la consulta tal cual, se añade a la dirección.
+- Si varios prefijos coinciden, gana el más largo; `/` sirve de comodín.
+- El prefijo coincide por segmentos completos: `/api` cubre `/api` y `/api/x`, no `/apiv2`.
+  Se distinguen mayúsculas.
+- Si ningún destino cubre la ruta, el proxy responde `404` con `X-Proxy-Cache: NO-TARGET` sin
+  tocar la red, en cualquier modo. Si el destino apunta al propio proxy, responde `508`.
+- La caché se identifica por la dirección **real**, así que lo grabado a través de un destino
+  también sirve a las peticiones hechas en modo proxy clásico, y al revés.
+- El servidor real recibe su propia cabecera `Host`.
+
+Los destinos de un conjunto están en `<data-dir>/sets/<conjunto>/targets.json`, que puedes
+editar a mano (se relee en cada petición):
+
+```json
+{
+  "schema_version": 1,
+  "targets": [
+    { "prefix": "/api", "address": "https://api.ejemplo.com" },
+    { "prefix": "/auth", "address": "https://auth.ejemplo.com/v2", "verify_tls": true }
+  ]
+}
+```
+
+La dirección empieza por `http://` o `https://` y no puede llevar usuario, contraseña,
+parámetros ni fragmento. Si el archivo está dañado, el proxy avisa y lo trata como si no
+hubiera destinos.
+
+### Llamar al proxy desde el navegador (CORS)
+
+Una SPA servida desde `http(s)://localhost`, `127.0.0.1` o `[::1]` (cualquier puerto) puede
+leer las respuestas aunque el servidor real no autorice su origen y aunque no haya red:
+
+- La comprobación previa (`OPTIONS` con `Access-Control-Request-Method`) la responde el propio
+  proxy con `204`, sin contactar ningún servidor ni guardar nada.
+- A las respuestas se les sustituyen las cabeceras `Access-Control-*` por
+  `Access-Control-Allow-Origin` con el origen de la app, `Access-Control-Expose-Headers: *` y
+  `Vary: Origin`. Nunca se permiten credenciales (`Access-Control-Allow-Credentials`) ni `*`.
+- Solo afecta a las peticiones de ruta relativa con un único `Origin` local. Cualquier otro
+  origen, y todo el modo proxy clásico, se deja exactamente como lo envía el servidor.
+- Lo que se guarda en la caché no incluye las cabeceras que añade el proxy.
+
+### Servidores con certificado autofirmado
+
+Cada destino `https://` tiene la casilla *No verificar el certificado*, **desactivada por
+defecto**. Márcala solo para un servidor de desarrollo con certificado propio: el proxy
+aceptará cualquier certificado de ese destino y la lista lo marca con «⚠ sin verificar
+certificado». Con la casilla desactivada, un certificado no fiable da `502` con
+`X-Proxy-Cache: ERROR` y un aviso que explica la opción. La excepción es solo de ese destino:
+las peticiones en modo proxy clásico siguen verificando el certificado.
+
+### Límites conocidos
+
+- No hay soporte de WebSocket.
+- Las cabeceras `Origin` y `Referer` de tu app se reenvían tal cual al servidor real.
+- La cabecera `Location` de una redirección no se reescribe: apunta al servidor real.
 
 ## Editar una respuesta
 
@@ -94,12 +174,40 @@ ese tráfico; la interfaz avisa cuando un cliente rechaza el certificado.
 - Dos peticiones son la misma si coinciden método, dirección completa y cuerpo; las cabeceras
   no cuentan.
 
+## Si macOS no deja abrirlo
+
+Los ejecutables de las releases no están firmados por Apple. Si los descargas con el
+navegador, al abrir `proxy-gui` macOS avisa de que «proviene de un desarrollador no
+identificado». Hay que autorizarlo una sola vez.
+
+1. Opcional: comprueba que el zip es el de la release comparando su suma con
+   `SHA256SUMS.txt`:
+
+   ```bash
+   shasum -a 256 http-proxy-<versión>-<arquitectura>.zip
+   ```
+
+2. Quita la marca de cuarentena de la carpeta descomprimida (vale para `proxy-gui` y
+   `proxy-cli`):
+
+   ```bash
+   xattr -dr com.apple.quarantine ~/Downloads/http-proxy-<versión>-<arquitectura>
+   ```
+
+Sin terminal: hasta macOS 14, haz clic derecho sobre `proxy-gui` → *Abrir* → *Abrir*. En
+macOS 15 o posterior, intenta abrirlo una vez y luego ve a *Ajustes del Sistema* →
+*Privacidad y seguridad* → *Abrir igualmente*.
+
+`<arquitectura>` es `aarch64-apple-darwin` en Apple Silicon (M1 y posteriores) y
+`x86_64-apple-darwin` en Intel.
+
 ## Si la interfaz no abre
 
-Si `proxy-gui` se cierra sin mostrar nada, el motivo queda en
-`~/.http-proxy/config/proxy-gui.log` (en Windows,
-`C:\Users\<usuario>\.http-proxy\config\proxy-gui.log`). En Windows, además, aparece un
-cuadro de diálogo con el error.
+Si `proxy-gui` se cierra sin mostrar nada, el motivo queda en `proxy-gui.log`, **en la misma
+carpeta que el ejecutable** (`proxy-gui.exe` en Windows). El archivo solo existe si hubo un
+error. En Windows, además, aparece un cuadro de diálogo con el error y la ruta del log. Si la
+carpeta del ejecutable no admite escritura (por ejemplo, `C:\Program Files`), el diálogo lo
+dice; mueve el ejecutable a una carpeta propia.
 
 Lo más habitual es que no haya una tarjeta gráfica compatible, por ejemplo en una máquina
 virtual sin aceleración 3D o por Escritorio remoto. Activa la aceleración 3D o prueba otro
@@ -123,4 +231,5 @@ El proyecto es un workspace de tres crates:
 
 Este repositorio contiene solo el código. Las reglas del proyecto (`constitución`), las
 especificaciones y el diseño viven en el repositorio de especificaciones (SDD), bajo
-`.specify/memory/constitution.md` y `specs/001-local-caching-proxy/`.
+`.specify/memory/constitution.md`, `specs/001-local-caching-proxy/` y
+`specs/002-upstream-targets/`.

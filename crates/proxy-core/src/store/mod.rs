@@ -2,6 +2,7 @@
 
 pub mod response;
 pub mod sets;
+pub mod targets;
 
 use std::fs;
 use std::io::Write;

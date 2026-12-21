@@ -39,7 +39,7 @@ pub fn show(ui: &mut egui::Ui, state: &AppState, editor: &mut EditorState) -> Ve
             });
     }
     if let Some(error) = &editor.error {
-        ui.colored_label(egui::Color32::from_rgb(226, 75, 74), error);
+        ui.colored_label(crate::theme::DANGER, error);
     }
     ui.horizontal(|ui| {
         if ui.button("💾 Guardar edición").clicked() {

@@ -2,19 +2,22 @@
 
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
 
 use crate::api::WarningKind;
+use crate::cors::{self, LocalOrigin};
 use crate::engine::{self, ProxyRequest, ProxyResponse, Shared};
+use crate::targets::{self, Resolved};
 
 /// The only address the proxy ever listens on.
 pub const LISTEN_IP: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -122,6 +125,36 @@ fn start_tunnel(shared: Arc<Shared>, mut request: Request<Incoming>) -> Response
     Response::new(Full::new(Bytes::new()))
 }
 
+/// Whether the request target is a bare path (`/users?x=1`): the app is
+/// talking to the proxy as if it were the server.
+fn is_relative(uri: &Uri) -> bool {
+    uri.scheme().is_none() && uri.authority().is_none() && uri.path().starts_with('/')
+}
+
+/// Completes a relative request with the target of the active set that covers
+/// it. When the proxy itself must answer (no target, loop), returns that answer.
+fn route(shared: &Shared, method: &Method, uri: &Uri) -> Result<Resolved, ProxyResponse> {
+    let set = shared.store.active_set();
+    let path_and_query = uri.path_and_query().map_or("/", |p| p.as_str());
+    let list = shared.store.read_targets(&set).unwrap_or_else(|e| {
+        shared
+            .emitter
+            .warn(WarningKind::CorruptTargets, e.to_string());
+        Vec::new()
+    });
+    let Some(resolved) = targets::resolve(&list, path_and_query) else {
+        let response = engine::no_target_response(&set);
+        engine::emit_local_error(shared, method, path_and_query, &response);
+        return Err(response);
+    };
+    if targets::points_to_own_proxy(&resolved.url, shared.listen_port.load(Ordering::Relaxed)) {
+        let response = engine::loop_response();
+        engine::emit_local_error(shared, method, &resolved.url, &response);
+        return Err(response);
+    }
+    Ok(resolved)
+}
+
 async fn handle_request(
     shared: Arc<Shared>,
     request: Request<Incoming>,
@@ -131,11 +164,28 @@ async fn handle_request(
         return start_tunnel(shared, request);
     }
     let (parts, body) = request.into_parts();
-    let url = match &tunnel {
+    // CORS only concerns relative requests: a browser app calling the proxy
+    // as if it were the server. Classic and tunnel traffic is never touched.
+    let cors_origin = if tunnel.is_none() && is_relative(&parts.uri) {
+        LocalOrigin::parse(&parts.headers)
+    } else {
+        None
+    };
+    if let Some(origin) = &cors_origin {
+        if cors::is_preflight(&parts.method, &parts.headers) {
+            tracing::debug!(%origin, "answering a CORS preflight");
+            return into_hyper(cors::preflight_response(origin, &parts.headers));
+        }
+    }
+    let (url, verify_tls, via_target) = match &tunnel {
         Some(authority) => {
             let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-            format!("https://{authority}{path}")
+            (format!("https://{authority}{path}"), true, false)
         }
+        None if is_relative(&parts.uri) => match route(&shared, &parts.method, &parts.uri) {
+            Ok(resolved) => (resolved.url, resolved.verify_tls, true),
+            Err(response) => return finish(response, cors_origin.as_ref()),
+        },
         None => {
             if parts.uri.scheme().is_none() || parts.uri.authority().is_none() {
                 return plain(
@@ -143,7 +193,7 @@ async fn handle_request(
                     "proxy: this is an HTTP proxy; send requests with an absolute URL",
                 );
             }
-            parts.uri.to_string()
+            (parts.uri.to_string(), true, false)
         }
     };
     let body = match body.collect().await {
@@ -162,9 +212,19 @@ async fn handle_request(
             url,
             headers: parts.headers,
             body,
+            verify_tls,
+            via_target,
         },
     )
     .await;
+    finish(response, cors_origin.as_ref())
+}
+
+/// Adds the CORS headers when the caller is a local app, then converts.
+fn finish(mut response: ProxyResponse, origin: Option<&LocalOrigin>) -> Response<Full<Bytes>> {
+    if let Some(origin) = origin {
+        cors::decorate(&mut response, origin);
+    }
     into_hyper(response)
 }
 

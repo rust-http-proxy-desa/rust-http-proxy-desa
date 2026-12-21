@@ -7,10 +7,15 @@ use proxy_core::api::Command;
 use proxy_core::{Core, CoreHandle, Mode, ProxyConfig};
 
 use crate::editor::EditorState;
-use crate::state::{describe_start_error, AppState};
+use crate::state::{describe_start_error, AppState, Screen};
+use crate::theme;
 use crate::views::sets::SetsPanel;
 use crate::views::status::CaPanel;
+use crate::views::targets::TargetsPanel;
 use crate::views::{mode_bar, responses, status, traffic};
+
+/// Widest the settings page grows; beyond that the margins do.
+const SETTINGS_WIDTH: f32 = 720.0;
 
 /// Default port when `PROXY_PORT` is not set.
 const DEFAULT_PORT: u16 = 8080;
@@ -23,8 +28,16 @@ pub struct ProxyApp {
     port_text: String,
     state: AppState,
     sets_panel: SetsPanel,
+    targets_panel: TargetsPanel,
     editor: EditorState,
     ca_panel: CaPanel,
+}
+
+/// Frame of the top and bottom bars: raised over the page, no border.
+fn bar_frame(ui: &egui::Ui, vertical: i8) -> egui::Frame {
+    egui::Frame::new()
+        .fill(ui.visuals().window_fill)
+        .inner_margin(egui::Margin::symmetric(16, vertical))
 }
 
 impl ProxyApp {
@@ -34,6 +47,7 @@ impl ProxyApp {
             .ok()
             .and_then(|p| p.parse().ok())
             .unwrap_or(DEFAULT_PORT);
+        theme::apply(&cc.egui_ctx);
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
             handle: None,
@@ -41,6 +55,7 @@ impl ProxyApp {
             port_text: port.to_string(),
             state: AppState::new(Mode::Passthrough),
             sets_panel: SetsPanel::default(),
+            targets_panel: TargetsPanel::default(),
             editor: EditorState::default(),
             ca_panel: CaPanel::default(),
         };
@@ -87,9 +102,82 @@ impl ProxyApp {
         self.editor.sync(self.state.detail.as_ref());
     }
 
+    /// Traffic and stored responses on the left, the selected response in the middle.
+    fn show_main(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
+        egui::Panel::left("left")
+            .default_size(320.0)
+            .show(ui, |ui| {
+                let height = ui.available_height();
+                egui::Panel::top("traffic_panel")
+                    .default_size(height * 0.55)
+                    .show(ui, |ui| {
+                        ui.strong("Tráfico");
+                        traffic::show(ui, &mut self.state);
+                    });
+                ui.strong("Respuestas guardadas");
+                commands.extend(responses::show_list(ui, &mut self.state));
+            });
+        egui::CentralPanel::default().show(ui, |ui| {
+            commands.extend(responses::show_detail(ui, &self.state, &mut self.editor));
+        });
+    }
+
+    /// Targets, cache sets and the HTTPS certificate: a centered page of cards.
+    fn show_settings(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let available = ui.available_width();
+                    let width = available.min(SETTINGS_WIDTH);
+                    let side = ((available - width) / 2.0 - ui.spacing().item_spacing.x).max(0.0);
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(side);
+                        ui.vertical(|ui| {
+                            ui.set_width(width);
+                            ui.add_space(8.0);
+                            ui.heading("Configuración");
+                            ui.label(
+                                egui::RichText::new(
+                                    "Adónde va el proxy, dónde guarda y cómo habla HTTPS.",
+                                )
+                                .weak(),
+                            );
+                            ui.add_space(8.0);
+                            theme::card(ui, |ui| {
+                                theme::card_title(
+                                    ui,
+                                    "Destinos",
+                                    "A qué servidor reenvía el proxy las peticiones de tu app.",
+                                );
+                                commands.extend(self.targets_panel.show(ui, &self.state));
+                            });
+                            theme::card(ui, |ui| {
+                                theme::card_title(
+                                    ui,
+                                    "Conjuntos",
+                                    "Cada conjunto guarda sus propias respuestas y destinos.",
+                                );
+                                commands.extend(self.sets_panel.show(ui, &self.state));
+                            });
+                            theme::card(ui, |ui| {
+                                theme::card_title(
+                                    ui,
+                                    "Certificado HTTPS",
+                                    "Instálalo y confía en él para que la app acepte el HTTPS del proxy.",
+                                );
+                                commands.extend(self.ca_panel.show(ui));
+                            });
+                            ui.add_space(8.0);
+                        });
+                    });
+                });
+        });
+    }
+
     fn show_start_error(&mut self, ui: &mut egui::Ui, message: String) {
         ui.heading("No se pudo iniciar el proxy");
-        ui.colored_label(egui::Color32::from_rgb(226, 75, 74), message);
+        ui.colored_label(crate::theme::DANGER, message);
         ui.horizontal(|ui| {
             ui.label("Puerto:");
             ui.add(egui::TextEdit::singleline(&mut self.port_text).desired_width(70.0));
@@ -111,42 +199,27 @@ impl eframe::App for ProxyApp {
         self.drain_events();
         let mut commands: Vec<Command> = Vec::new();
 
-        egui::Panel::top("mode_bar").show(ui, |ui| {
-            commands.extend(mode_bar::show(ui, &self.state));
-        });
-        egui::Panel::bottom("status_bar").show(ui, |ui| {
-            if status::show_messages(ui, &self.state) {
-                self.state.messages.clear();
-            }
-            status::show_bar(ui, &self.state);
-        });
+        egui::Panel::top("mode_bar")
+            .frame(bar_frame(ui, 10))
+            .show(ui, |ui| {
+                commands.extend(mode_bar::show(ui, &mut self.state));
+            });
+        egui::Panel::bottom("status_bar")
+            .frame(bar_frame(ui, 6))
+            .show(ui, |ui| {
+                if status::show_messages(ui, &self.state) {
+                    self.state.messages.clear();
+                }
+                status::show_bar(ui, &self.state);
+            });
         if let Some(message) = self.start_error.clone() {
             egui::CentralPanel::default().show(ui, |ui| self.show_start_error(ui, message));
             return;
         }
-        egui::Panel::left("left")
-            .default_size(320.0)
-            .show(ui, |ui| {
-                let height = ui.available_height();
-                egui::Panel::top("traffic_panel")
-                    .default_size(height * 0.55)
-                    .show(ui, |ui| {
-                        ui.strong("Tráfico");
-                        traffic::show(ui, &mut self.state);
-                    });
-                ui.strong("Respuestas guardadas");
-                commands.extend(responses::show_list(ui, &mut self.state));
-            });
-        egui::Panel::right("right")
-            .default_size(220.0)
-            .show(ui, |ui| {
-                commands.extend(self.sets_panel.show(ui, &self.state));
-                ui.separator();
-                commands.extend(self.ca_panel.show(ui));
-            });
-        egui::CentralPanel::default().show(ui, |ui| {
-            commands.extend(responses::show_detail(ui, &self.state, &mut self.editor));
-        });
+        match self.state.screen {
+            Screen::Main => self.show_main(ui, &mut commands),
+            Screen::Settings => self.show_settings(ui, &mut commands),
+        }
         self.send(commands);
     }
 

@@ -186,6 +186,8 @@ fn print_event(event: &Event) {
                 WarningKind::CaRejectedByClient => "client rejected the certificate",
                 WarningKind::CorruptEntry => "corrupt entry",
                 WarningKind::CommandFailed => "command failed",
+                WarningKind::CorruptTargets => "corrupt targets file",
+                WarningKind::UpstreamCertificateRejected => "server certificate not trusted",
             };
             eprintln!("warning ({label}): {message}");
         }

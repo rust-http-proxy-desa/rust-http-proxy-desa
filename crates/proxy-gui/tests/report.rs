@@ -23,6 +23,23 @@ fn the_log_lives_in_the_config_directory() {
 }
 
 #[test]
+fn the_log_lives_next_to_the_executable() {
+    let exe = Path::new("app").join("proxy-gui.exe");
+    let log = report::log_path_beside(Some(&exe), Path::new("cfg"));
+    assert_eq!(log, Path::new("app").join("proxy-gui.log"));
+}
+
+#[test]
+fn without_a_known_executable_folder_the_log_falls_back_to_the_config_directory() {
+    let fallback = Path::new("cfg").join("proxy-gui.log");
+    assert_eq!(report::log_path_beside(None, Path::new("cfg")), fallback);
+    assert_eq!(
+        report::log_path_beside(Some(Path::new("proxy-gui.exe")), Path::new("cfg")),
+        fallback
+    );
+}
+
+#[test]
 fn a_window_failure_names_the_error_the_graphics_hint_and_the_log() {
     let log = Path::new("cfg").join("proxy-gui.log");
     let text = report::dialog_text(&Fatal::Window("no suitable adapter".into()), &log, Ok(()));

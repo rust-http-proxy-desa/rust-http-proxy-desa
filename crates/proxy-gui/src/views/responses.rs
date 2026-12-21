@@ -5,6 +5,7 @@ use proxy_core::api::Command;
 
 use crate::editor::EditorState;
 use crate::state::AppState;
+use crate::theme;
 
 /// Draws the list of stored responses; returns the commands triggered.
 pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
@@ -14,7 +15,9 @@ pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
         .id_salt("responses")
         .show(ui, |ui| {
             if state.responses.is_empty() {
-                ui.weak("No hay respuestas guardadas en este conjunto.");
+                ui.label(
+                    egui::RichText::new("No hay respuestas guardadas en este conjunto.").weak(),
+                );
             }
             for response in &state.responses {
                 ui.horizontal(|ui| {
@@ -28,10 +31,9 @@ pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                         clicked = Some(response.key.clone());
                     }
                     if response.url_warning {
-                        ui.colored_label(egui::Color32::from_rgb(239, 159, 39), "⚠")
-                            .on_hover_text(
-                                "La dirección guardada tiene parámetros que parecen secretos",
-                            );
+                        ui.colored_label(theme::WARNING, "⚠").on_hover_text(
+                            "La dirección guardada tiene parámetros que parecen secretos",
+                        );
                     }
                 });
             }
@@ -46,7 +48,13 @@ pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
 pub fn show_detail(ui: &mut egui::Ui, state: &AppState, editor: &mut EditorState) -> Vec<Command> {
     let mut commands = Vec::new();
     let Some(key) = state.selected.clone() else {
-        ui.label("Elige una respuesta de la lista.");
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("Elige una respuesta de la lista").size(16.0));
+            ui.label(
+                egui::RichText::new("Aquí podrás ver y editar lo que guardó el proxy.").weak(),
+            );
+        });
         return commands;
     };
     let Some(detail) = &state.detail else {
@@ -59,24 +67,27 @@ pub fn show_detail(ui: &mut egui::Ui, state: &AppState, editor: &mut EditorState
         return commands;
     };
     ui.horizontal(|ui| {
-        ui.monospace(&entry.request.method);
-        ui.strong(&entry.request.url);
-        ui.label(format!("HTTP {}", entry.response.status));
+        theme::chip(ui, &entry.request.method);
+        theme::badge(
+            ui,
+            &format!("HTTP {}", entry.response.status),
+            theme::status_color(Some(entry.response.status)),
+        );
         if detail.edited.is_some() {
-            ui.colored_label(egui::Color32::from_rgb(239, 159, 39), "editada");
+            theme::badge(ui, "editada", theme::WARNING);
         }
     });
+    ui.label(egui::RichText::new(&entry.request.url).strong());
     if entry.url_warning {
         ui.colored_label(
-            egui::Color32::from_rgb(239, 159, 39),
+            theme::WARNING,
             "⚠ La dirección guardada tiene parámetros que parecen secretos.",
         );
     }
     ui.separator();
-    ui.separator();
     commands.extend(super::editor::show(ui, state, editor));
     ui.separator();
-    if ui.button("🗑 Borrar de la caché").clicked() {
+    if theme::danger_button(ui, "Borrar de la caché").clicked() {
         commands.push(Command::DeleteResponse(key));
     }
     commands

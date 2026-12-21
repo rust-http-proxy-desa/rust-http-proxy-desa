@@ -2,7 +2,7 @@
 //!
 //! A windowed release build on Windows has no console, so an error printed to
 //! stderr is lost and the app just seems to do nothing. Every panic is
-//! appended to a log file in the config directory, and an error that ends the
+//! appended to a log file next to the executable, and an error that ends the
 //! app is also shown to the user: in a native dialog on Windows, on stderr
 //! elsewhere.
 
@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// File name of the error log, inside the config directory.
+/// File name of the error log.
 pub const LOG_FILE: &str = "proxy-gui.log";
 
 /// Title of the error dialog.
@@ -29,6 +29,15 @@ pub enum Fatal {
 /// Path of the error log for `config_dir`.
 pub fn log_path(config_dir: &Path) -> PathBuf {
     config_dir.join(LOG_FILE)
+}
+
+/// Path of the error log: next to the executable `exe`, so it is easy to
+/// find. Falls back to `config_dir` when the executable's folder is unknown.
+pub fn log_path_beside(exe: Option<&Path>, config_dir: &Path) -> PathBuf {
+    match exe.and_then(Path::parent) {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(LOG_FILE),
+        _ => log_path(config_dir),
+    }
 }
 
 /// Appends one timestamped entry to the log, creating the file and its

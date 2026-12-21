@@ -22,8 +22,13 @@ pub enum CoreError {
     Corrupt { path: PathBuf, reason: String },
     #[error("upstream request failed: {0}")]
     Upstream(String),
+    /// The server presented a certificate that is not trusted.
+    #[error("upstream certificate rejected: {0}")]
+    UpstreamCertificate(String),
     #[error("TLS error: {0}")]
     Tls(String),
+    #[error(transparent)]
+    Target(#[from] crate::targets::TargetError),
 }
 
 /// Convenience alias.

@@ -35,7 +35,11 @@ fn starting_requests_sets_and_responses() {
     assert_eq!(state.port, Some(8080));
     assert!(matches!(
         commands.as_slice(),
-        [Command::ListSets, Command::ListResponses]
+        [
+            Command::ListSets,
+            Command::ListResponses,
+            Command::ListTargets
+        ]
     ));
 }
 

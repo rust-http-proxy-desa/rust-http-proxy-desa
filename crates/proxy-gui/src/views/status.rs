@@ -4,29 +4,48 @@ use eframe::egui;
 
 use proxy_core::api::Command;
 
-use crate::state::{AppState, Severity};
+use crate::state::{app_address, AppState, Severity};
+use crate::theme;
 
 /// Draws the status bar.
 pub fn show_bar(ui: &mut egui::Ui, state: &AppState) {
     ui.horizontal(|ui| {
         match state.port {
             Some(port) => {
-                ui.colored_label(egui::Color32::GREEN, "●");
+                ui.colored_label(theme::SUCCESS, "●");
                 ui.label(format!("Escuchando en 127.0.0.1:{port}"));
+                ui.separator();
+                let address = app_address(port);
+                ui.label("Usa en tu app:");
+                ui.label(egui::RichText::new(&address).monospace().strong());
+                if ui.small_button("Copiar").clicked() {
+                    ui.ctx().copy_text(address);
+                }
             }
             None => {
-                ui.colored_label(egui::Color32::GRAY, "●");
+                ui.colored_label(ui.visuals().weak_text_color(), "●");
                 ui.label("Detenido");
             }
         }
         ui.separator();
         ui.label(format!("Conjunto: {}", state.active_set));
+        let unverified = state.unverified_targets().len();
+        if unverified > 0 {
+            ui.separator();
+            ui.colored_label(
+                theme::DANGER,
+                format!("⚠ {unverified} destino(s) sin verificar certificado"),
+            );
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(format!(
-                "{} peticiones · {} desde caché",
-                state.traffic.len(),
-                state.hits()
-            ));
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} peticiones · {} desde caché",
+                    state.traffic.len(),
+                    state.hits()
+                ))
+                .weak(),
+            );
         });
     });
 }
@@ -49,9 +68,9 @@ pub fn show_messages(ui: &mut egui::Ui, state: &AppState) -> bool {
         .show(ui, |ui| {
             for message in state.messages.iter().rev().take(10) {
                 let color = match message.severity {
-                    Severity::Info => egui::Color32::GRAY,
-                    Severity::Warning => egui::Color32::from_rgb(239, 159, 39),
-                    Severity::Error => egui::Color32::from_rgb(226, 75, 74),
+                    Severity::Info => ui.visuals().weak_text_color(),
+                    Severity::Warning => theme::WARNING,
+                    Severity::Error => theme::DANGER,
                 };
                 ui.colored_label(color, &message.text);
             }
@@ -78,10 +97,13 @@ impl CaPanel {
     /// Draws the panel; returns the export command when the user asks for it.
     pub fn show(&mut self, ui: &mut egui::Ui) -> Option<Command> {
         let mut command = None;
-        ui.strong("Certificado HTTPS");
-        ui.weak("Instálalo y confía en él para que la app acepte el HTTPS del proxy.");
-        ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(f32::INFINITY));
-        if ui.button("Exportar certificado").clicked() && !self.path.trim().is_empty() {
+        theme::caption(ui, "Guardar el certificado público en");
+        let can_export = !self.path.trim().is_empty();
+        if theme::field_with_button(ui, &mut self.path, "Ruta del archivo .pem", |ui| {
+            ui.add_enabled(can_export, egui::Button::new("Exportar certificado"))
+        })
+        .clicked()
+        {
             command = Some(Command::ExportCa {
                 path: self.path.trim().into(),
             });

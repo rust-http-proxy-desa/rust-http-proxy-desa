@@ -1,7 +1,7 @@
 //! Decision logic: what to do with each request according to the mode.
 //! See contracts/proxy-behavior.md.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::RwLock;
 
@@ -32,6 +32,12 @@ pub struct ProxyRequest {
     pub url: String,
     pub headers: HeaderMap,
     pub body: Bytes,
+    /// Whether the certificate of the server is verified (`false` only for a
+    /// target the user marked as "do not verify the certificate").
+    pub verify_tls: bool,
+    /// Whether the request was completed with a target, so errors can point
+    /// the user to the target's options.
+    pub via_target: bool,
 }
 
 /// The response the proxy gives back.
@@ -51,6 +57,8 @@ pub(crate) struct Shared {
     pub max_body_bytes: usize,
     pub emitter: Emitter,
     pub next_id: AtomicU64,
+    /// Port the listener is bound to (`0` until it is bound).
+    pub listen_port: AtomicU16,
 }
 
 impl Shared {
@@ -81,6 +89,47 @@ fn message_response(status: u16, cache_tag: &str, message: &str) -> ProxyRespons
         ],
         body: Bytes::from(message.to_string()),
     }
+}
+
+/// `404` for a relative request that no target of `set` covers (FR-005).
+pub(crate) fn no_target_response(set: &str) -> ProxyResponse {
+    message_response(
+        404,
+        "NO-TARGET",
+        &format!(
+            "proxy: no target of the set `{set}` matches this path; add one in the Targets panel of the app"
+        ),
+    )
+}
+
+/// `508` when a target points to the proxy itself.
+pub(crate) fn loop_response() -> ProxyResponse {
+    message_response(
+        508,
+        "ERROR",
+        "proxy: the target for this path points to the proxy itself",
+    )
+}
+
+/// Emits the traffic entry of a request the proxy answered by itself, without
+/// going through the engine (no target, loop).
+pub(crate) fn emit_local_error(
+    shared: &Shared,
+    method: &Method,
+    url: &str,
+    response: &ProxyResponse,
+) {
+    shared.emitter.emit(Event::Traffic(TrafficEntry {
+        id: shared.next_id.fetch_add(1, Ordering::Relaxed),
+        method: method.to_string(),
+        url: url.to_string(),
+        status: Some(response.status),
+        source: Source::Error,
+        mode: shared.mode(),
+        key: None,
+        url_warning: false,
+        at: now(),
+    }));
 }
 
 fn from_upstream(response: UpstreamResponse) -> ProxyResponse {
@@ -151,11 +200,41 @@ async fn send_upstream(
             &request.url,
             &request.headers,
             request.body.clone(),
+            request.verify_tls,
         )
         .await
 }
 
-fn network_error(error: &CoreError) -> (ProxyResponse, Source) {
+/// `host:port` of a URL, for messages.
+fn server_of(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| Some(format!("{}:{}", u.host_str()?, u.port_or_known_default()?)))
+        .unwrap_or_else(|| url.to_string())
+}
+
+fn network_error(
+    shared: &Shared,
+    request: &ProxyRequest,
+    error: &CoreError,
+) -> (ProxyResponse, Source) {
+    if let (true, CoreError::UpstreamCertificate(_)) = (request.via_target, error) {
+        let server = server_of(&request.url);
+        shared.emitter.warn(
+            WarningKind::UpstreamCertificateRejected,
+            format!("the certificate of {server} is not trusted: {error}"),
+        );
+        return (
+            message_response(
+                502,
+                "ERROR",
+                &format!(
+                    "proxy: the certificate of {server} is not trusted; to allow it, edit the target and turn off the certificate check"
+                ),
+            ),
+            Source::Error,
+        );
+    }
     (
         message_response(
             502,
@@ -169,7 +248,7 @@ fn network_error(error: &CoreError) -> (ProxyResponse, Source) {
 async fn forward(shared: &Shared, request: &ProxyRequest) -> (ProxyResponse, Source) {
     match send_upstream(shared, request).await {
         Ok(response) => (from_upstream(response), Source::Network),
-        Err(e) => network_error(&e),
+        Err(e) => network_error(shared, request, &e),
     }
 }
 
@@ -182,7 +261,7 @@ async fn fallback(
         Ok(response) => (from_upstream(response), Source::Network),
         Err(error) => match served_from_cache(shared, key) {
             Some(served) => served,
-            None => network_error(&error),
+            None => network_error(shared, request, &error),
         },
     }
 }
@@ -195,7 +274,7 @@ async fn record(
 ) -> (ProxyResponse, Source) {
     let upstream = match send_upstream(shared, request).await {
         Ok(response) => response,
-        Err(e) => return network_error(&e),
+        Err(e) => return network_error(shared, request, &e),
     };
     if headers::request_has_credentials(&request.headers) {
         // Principle II: the response to an authenticated request is never cached.

@@ -4,6 +4,7 @@ use eframe::egui;
 use proxy_core::api::Command;
 
 use crate::state::AppState;
+use crate::theme;
 
 /// Local, per-frame state of the panel (text fields and pending confirmation).
 #[derive(Debug, Default)]
@@ -17,57 +18,67 @@ impl SetsPanel {
     /// Draws the panel; returns the commands triggered.
     pub fn show(&mut self, ui: &mut egui::Ui, state: &AppState) -> Vec<Command> {
         let mut commands = Vec::new();
-        ui.strong("Conjuntos");
         for name in &state.sets {
-            ui.horizontal(|ui| {
-                let active = *name == state.active_set;
-                if ui.selectable_label(active, name).clicked() && !active {
-                    commands.push(Command::SelectSet(name.clone()));
-                }
-                if active {
-                    ui.weak("(activo)");
-                }
+            let active = *name == state.active_set;
+            theme::row(ui, |ui| {
+                // `horizontal` keeps the row as tall as its content; a bare
+                // `with_layout` would take all the height left in the page.
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if active {
+                            theme::badge(ui, "Activo", theme::SUCCESS);
+                        } else if ui.button("Usar").clicked() {
+                            commands.push(Command::SelectSet(name.clone()));
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(name).strong());
+                        });
+                    });
+                });
             });
         }
+        ui.add_space(6.0);
+
+        theme::caption(ui, "Nuevo conjunto");
+        let can_create = !self.new_name.trim().is_empty();
+        if theme::field_with_button(ui, &mut self.new_name, "Nombre del conjunto", |ui| {
+            theme::primary_button(ui, "Crear", can_create)
+        })
+        .clicked()
+        {
+            commands.push(Command::CreateSet(self.new_name.trim().to_string()));
+            self.new_name.clear();
+        }
+
+        theme::caption(ui, "Renombrar el conjunto activo");
+        let can_rename = !self.rename_to.trim().is_empty();
+        if theme::field_with_button(ui, &mut self.rename_to, "Nuevo nombre", |ui| {
+            ui.add_enabled(can_rename, egui::Button::new("Renombrar"))
+        })
+        .clicked()
+        {
+            commands.push(Command::RenameSet {
+                from: state.active_set.clone(),
+                to: self.rename_to.trim().to_string(),
+            });
+            self.rename_to.clear();
+        }
+
+        ui.add_space(4.0);
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.new_name)
-                    .hint_text("Nuevo conjunto")
-                    .desired_width(120.0),
-            );
-            if ui.button("Crear").clicked() && !self.new_name.trim().is_empty() {
-                commands.push(Command::CreateSet(self.new_name.trim().to_string()));
-                self.new_name.clear();
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.rename_to)
-                    .hint_text("Renombrar activo a…")
-                    .desired_width(120.0),
-            );
-            if ui.button("Renombrar").clicked() && !self.rename_to.trim().is_empty() {
-                commands.push(Command::RenameSet {
-                    from: state.active_set.clone(),
-                    to: self.rename_to.trim().to_string(),
-                });
-                self.rename_to.clear();
-            }
-        });
         match self.confirm_delete.clone() {
             None => {
-                if ui.button("Borrar el conjunto activo…").clicked() {
+                if theme::danger_button(ui, "Borrar el conjunto activo…").clicked() {
                     self.confirm_delete = Some(state.active_set.clone());
                 }
             }
             Some(name) => {
                 ui.colored_label(
-                    egui::Color32::from_rgb(226, 75, 74),
+                    theme::DANGER,
                     format!("¿Borrar «{name}» con todas sus respuestas?"),
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("Sí, borrar").clicked() {
+                    if theme::danger_button(ui, "Sí, borrar").clicked() {
                         commands.push(Command::DeleteSet(name));
                         self.confirm_delete = None;
                     }

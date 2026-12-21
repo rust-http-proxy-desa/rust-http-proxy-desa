@@ -1,0 +1,156 @@
+//! Panel to add, edit and delete the targets of the active set.
+
+use eframe::egui;
+use proxy_core::api::Command;
+
+use crate::state::AppState;
+use crate::targets_form::TargetForm;
+use crate::theme;
+
+/// Local state of the panel: the form and whether a save is waiting for the
+/// core's answer.
+#[derive(Debug, Default)]
+pub struct TargetsPanel {
+    pub form: TargetForm,
+    /// `(listings, rejections)` seen when the save was sent.
+    pending: Option<(u64, u64)>,
+}
+
+impl TargetsPanel {
+    /// Clears the form once the core accepted the save, and keeps what the
+    /// user typed when it was refused so it can be corrected.
+    fn settle(&mut self, state: &AppState) {
+        let Some((listings, rejections)) = self.pending else {
+            return;
+        };
+        if state.target_rejections > rejections {
+            self.pending = None;
+        } else if state.target_listings > listings {
+            self.pending = None;
+            self.form.clear();
+        }
+    }
+
+    /// Draws the panel; returns the commands triggered.
+    pub fn show(&mut self, ui: &mut egui::Ui, state: &AppState) -> Vec<Command> {
+        self.settle(state);
+        let mut commands = Vec::new();
+        if state.targets.is_empty() {
+            theme::row(ui, |ui| {
+                ui.label(egui::RichText::new("Aún no hay destinos").strong());
+                ui.label(
+                    egui::RichText::new(
+                        "Añade uno abajo para que el proxy sepa a qué servidor reenviar las rutas relativas de tu app.",
+                    )
+                    .weak(),
+                );
+            });
+        }
+        let unverified = state.unverified_targets();
+        for target in &state.targets {
+            theme::row(ui, |ui| {
+                // `horizontal` keeps the row as tall as its content; a bare
+                // `with_layout` would take all the height left in the page.
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Borrar").clicked() {
+                            if self.form.editing.as_deref() == Some(target.prefix.as_str()) {
+                                self.form.clear();
+                            }
+                            commands.push(Command::DeleteTarget(target.prefix.clone()));
+                        }
+                        if ui.button("Editar").clicked() {
+                            self.form.load(target);
+                            self.pending = None;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            theme::chip(ui, &target.prefix);
+                            ui.label(egui::RichText::new("→").weak());
+                            ui.label(egui::RichText::new(&target.address).strong());
+                            if unverified.iter().any(|u| u.prefix == target.prefix) {
+                                theme::badge(ui, "⚠ sin verificar certificado", theme::DANGER);
+                            }
+                        });
+                    });
+                });
+            });
+        }
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(4.0);
+        self.show_form(ui, state, &mut commands);
+        commands
+    }
+
+    fn show_form(&mut self, ui: &mut egui::Ui, state: &AppState, commands: &mut Vec<Command>) {
+        let editing = self.form.editing.is_some();
+        ui.label(
+            egui::RichText::new(if editing {
+                "Editar destino"
+            } else {
+                "Añadir destino"
+            })
+            .size(15.0)
+            .strong(),
+        );
+        let width = (ui.available_width() - 80.0).max(160.0);
+        egui::Grid::new("target_form")
+            .num_columns(2)
+            .spacing([14.0, 10.0])
+            .show(ui, |ui| {
+                ui.label("Prefijo");
+                ui.add(
+                    theme::field(&mut self.form.prefix)
+                        .hint_text("/")
+                        .desired_width(width),
+                );
+                ui.end_row();
+                ui.label("Dirección");
+                ui.add(
+                    theme::field(&mut self.form.address)
+                        .hint_text("https://api.ejemplo.com")
+                        .desired_width(width),
+                );
+                ui.end_row();
+            });
+        ui.label(
+            egui::RichText::new(
+                "El prefijo es el inicio de la ruta que pide tu app (por ejemplo /api); «/» las cubre todas.",
+            )
+            .small()
+            .weak(),
+        );
+        if self.form.verify_applies() {
+            let mut skip = !self.form.verify_tls;
+            if ui
+                .checkbox(&mut skip, "No verificar el certificado")
+                .changed()
+            {
+                self.form.verify_tls = !skip;
+            }
+            if skip {
+                ui.colored_label(
+                    theme::DANGER,
+                    "Se acepta cualquier certificado de este servidor. Úsalo solo en desarrollo.",
+                );
+            }
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let label = if editing {
+                "Guardar cambios"
+            } else {
+                "Añadir"
+            };
+            let can_save = !self.form.address.trim().is_empty();
+            if theme::primary_button(ui, label, can_save).clicked() {
+                commands.push(self.form.to_command());
+                self.pending = Some((state.target_listings, state.target_rejections));
+            }
+            if editing && ui.button("Cancelar").clicked() {
+                self.form.clear();
+                self.pending = None;
+            }
+        });
+    }
+}

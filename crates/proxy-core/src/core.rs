@@ -1,7 +1,7 @@
 //! Starting the core and talking to it through channels (contracts/core-api.md).
 
 use std::net::SocketAddr;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -112,6 +112,7 @@ impl Core {
             max_body_bytes: config.max_body_bytes,
             emitter,
             next_id: AtomicU64::new(1),
+            listen_port: AtomicU16::new(0),
         });
         let (command_tx, command_rx) = tokio_mpsc::channel(COMMAND_QUEUE);
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -178,6 +179,7 @@ fn run(
                 return;
             }
         };
+        shared.listen_port.store(addr.port(), Ordering::Relaxed);
         let _ = ready.send(Ok(addr));
         shared.emitter.emit(Event::Started { port: addr.port() });
 

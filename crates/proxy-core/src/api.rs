@@ -6,6 +6,7 @@ use std::sync::{mpsc, Arc};
 
 use crate::mode::Mode;
 use crate::store::StoredResponse;
+use crate::targets::{Target, TargetError};
 
 /// Where the response of a request came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +80,16 @@ pub enum Command {
     ExportCa {
         path: PathBuf,
     },
+    /// Lists the targets of the active set.
+    ListTargets,
+    /// Adds a target (`original_prefix: None`) or replaces the one whose prefix
+    /// is `original_prefix`, which may also change its prefix.
+    SaveTarget {
+        original_prefix: Option<String>,
+        target: Target,
+    },
+    /// Removes the target with this prefix from the active set.
+    DeleteTarget(String),
     Shutdown,
 }
 
@@ -90,6 +101,11 @@ pub enum WarningKind {
     CaRejectedByClient,
     CorruptEntry,
     CommandFailed,
+    /// `targets.json` of the active set is unreadable or breaks the rules.
+    CorruptTargets,
+    /// A target with certificate verification on reached a server whose
+    /// certificate is not trusted.
+    UpstreamCertificateRejected,
 }
 
 /// Events emitted by the core.
@@ -116,6 +132,17 @@ pub enum Event {
     },
     CaExported {
         path: PathBuf,
+    },
+    /// Targets of `set` (the active one), sorted by prefix.
+    TargetsListed {
+        set: String,
+        targets: Vec<Target>,
+    },
+    /// A target command was refused; nothing changed. `prefix` is the one the
+    /// user tried to save or delete, exactly as typed.
+    TargetRejected {
+        prefix: String,
+        error: TargetError,
     },
     Warning {
         kind: WarningKind,

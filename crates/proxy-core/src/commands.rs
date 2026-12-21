@@ -1,10 +1,13 @@
 //! Execution of the commands sent by a client.
 
+use std::sync::atomic::Ordering;
+
 use crate::api::{Command, Event, ResponseSummary, WarningKind};
 use crate::engine::{self, Shared};
 use crate::error::CoreError;
 use crate::key::RequestKey;
 use crate::store::{Kind, StoredResponse};
+use crate::targets::{Target, TargetError};
 
 fn fail(shared: &Shared, what: &str, error: &CoreError) {
     shared
@@ -124,6 +127,90 @@ fn save_override(shared: &Shared, key: &str, response: StoredResponse) {
     }
 }
 
+/// Emits the targets of the active set. An unreadable file is reported and
+/// shown as an empty list, the same way the proxy treats it.
+fn emit_targets(shared: &Shared) {
+    let set = shared.store.active_set();
+    let targets = shared.store.read_targets(&set).unwrap_or_else(|e| {
+        shared
+            .emitter
+            .warn(WarningKind::CorruptTargets, e.to_string());
+        Vec::new()
+    });
+    shared.emitter.emit(Event::TargetsListed { set, targets });
+}
+
+fn reject_target(shared: &Shared, prefix: &str, error: TargetError) {
+    shared.emitter.emit(Event::TargetRejected {
+        prefix: prefix.to_string(),
+        error,
+    });
+}
+
+/// Writes `list` to the active set and answers with the new list. A damaged
+/// file is never overwritten: the user's hand edits are not ours to discard.
+fn store_targets(shared: &Shared, what: &str, set: &str, list: &[Target], typed: &str) {
+    match shared.store.write_targets(set, list) {
+        Ok(()) => emit_targets(shared),
+        Err(CoreError::Target(error)) => reject_target(shared, typed, error),
+        Err(e) => fail(shared, what, &e),
+    }
+}
+
+/// Reads the targets before changing them; `None` after reporting why not.
+fn current_targets(shared: &Shared, what: &str, set: &str) -> Option<Vec<Target>> {
+    match shared.store.read_targets(set) {
+        Ok(list) => Some(list),
+        Err(e) => {
+            fail(shared, what, &e);
+            None
+        }
+    }
+}
+
+fn save_target(shared: &Shared, original_prefix: Option<String>, target: Target) {
+    let typed = target.prefix.clone();
+    let own_port = shared.listen_port.load(Ordering::Relaxed);
+    let normalized = match target.normalize(Some(own_port)) {
+        Ok(normalized) => normalized,
+        Err(error) => return reject_target(shared, &typed, error),
+    };
+    let set = shared.store.active_set();
+    let Some(list) = current_targets(shared, "save target", &set) else {
+        return;
+    };
+    if let Some(original) = &original_prefix {
+        if !list.iter().any(|t| &t.prefix == original) {
+            return reject_target(shared, &typed, TargetError::NotFound(original.clone()));
+        }
+    }
+    let mut next: Vec<Target> = list
+        .into_iter()
+        .filter(|t| Some(&t.prefix) != original_prefix.as_ref())
+        .collect();
+    if next.iter().any(|t| t.prefix == normalized.prefix) {
+        return reject_target(
+            shared,
+            &typed,
+            TargetError::PrefixDuplicated(normalized.prefix),
+        );
+    }
+    next.push(normalized);
+    store_targets(shared, "save target", &set, &next, &typed);
+}
+
+fn delete_target(shared: &Shared, prefix: &str) {
+    let set = shared.store.active_set();
+    let Some(list) = current_targets(shared, "delete target", &set) else {
+        return;
+    };
+    if !list.iter().any(|t| t.prefix == prefix) {
+        return reject_target(shared, prefix, TargetError::NotFound(prefix.to_string()));
+    }
+    let next: Vec<Target> = list.into_iter().filter(|t| t.prefix != prefix).collect();
+    store_targets(shared, "delete target", &set, &next, prefix);
+}
+
 /// Runs one command. `Shutdown` is handled by the caller.
 pub(crate) fn handle_command(shared: &Shared, command: Command) {
     match command {
@@ -186,6 +273,12 @@ pub(crate) fn handle_command(shared: &Shared, command: Command) {
             Ok(()) => shared.emitter.emit(Event::CaExported { path }),
             Err(e) => fail(shared, "export certificate", &e),
         },
+        Command::ListTargets => emit_targets(shared),
+        Command::SaveTarget {
+            original_prefix,
+            target,
+        } => save_target(shared, original_prefix, target),
+        Command::DeleteTarget(prefix) => delete_target(shared, &prefix),
         Command::Shutdown => {}
     }
 }

@@ -2,6 +2,7 @@
 
 use proxy_core::api::{Command, Event, ResponseSummary, Source, TrafficEntry, WarningKind};
 use proxy_core::store::StoredResponse;
+use proxy_core::targets::{Target, TargetError};
 use proxy_core::{Mode, StartError};
 
 /// Most traffic entries kept in memory.
@@ -32,9 +33,20 @@ pub struct Detail {
     pub edited: Option<StoredResponse>,
 }
 
+/// Which screen is shown below the mode bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Screen {
+    /// Traffic, stored responses and the response editor.
+    #[default]
+    Main,
+    /// Targets, cache sets and the HTTPS certificate.
+    Settings,
+}
+
 /// Everything the views need to draw.
 #[derive(Debug)]
 pub struct AppState {
+    pub screen: Screen,
     pub mode: Mode,
     pub port: Option<u16>,
     pub sets: Vec<String>,
@@ -45,6 +57,49 @@ pub struct AppState {
     pub detail: Option<Detail>,
     pub messages: Vec<UiMessage>,
     pub filter: String,
+    /// Targets of the active set.
+    pub targets: Vec<Target>,
+    /// How many target lists were applied; the form uses it to know that a
+    /// save went through.
+    pub target_listings: u64,
+    /// How many target commands were refused; the form keeps what the user
+    /// typed so it can be corrected.
+    pub target_rejections: u64,
+}
+
+/// Address the app must use to reach the proxy.
+pub fn app_address(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
+/// Spanish, user-facing reason why a target was refused.
+pub fn describe_target_error(error: &TargetError) -> String {
+    match error {
+        TargetError::AddressInvalid => {
+            "La dirección no es válida; escribe algo como https://api.ejemplo.com".to_string()
+        }
+        TargetError::AddressNotHttp => {
+            "La dirección debe empezar por http:// o https://".to_string()
+        }
+        TargetError::AddressNoHost => "Falta el servidor en la dirección".to_string(),
+        TargetError::AddressHasCredentials => {
+            "La dirección no puede incluir usuario ni contraseña".to_string()
+        }
+        TargetError::AddressHasQueryOrFragment => {
+            "La dirección no puede incluir parámetros (?) ni fragmento (#)".to_string()
+        }
+        TargetError::AddressPointsToProxy => {
+            "La dirección apunta al propio proxy; usa la del servidor real".to_string()
+        }
+        TargetError::PrefixInvalid => {
+            "El prefijo debe empezar por «/» y no puede llevar espacios, «?», «#» ni «//»"
+                .to_string()
+        }
+        TargetError::PrefixDuplicated(prefix) => {
+            format!("Ya existe un destino con el prefijo «{prefix}»")
+        }
+        TargetError::NotFound(prefix) => format!("No existe un destino con el prefijo «{prefix}»"),
+    }
 }
 
 /// Spanish, user-facing description of a start failure (FR-016).
@@ -63,6 +118,7 @@ pub fn describe_start_error(error: &StartError) -> String {
 impl AppState {
     pub fn new(mode: Mode) -> Self {
         Self {
+            screen: Screen::default(),
             mode,
             port: None,
             sets: Vec::new(),
@@ -73,7 +129,16 @@ impl AppState {
             detail: None,
             messages: Vec::new(),
             filter: String::new(),
+            targets: Vec::new(),
+            target_listings: 0,
+            target_rejections: 0,
         }
+    }
+
+    /// Targets of the active set that skip the certificate check, so the
+    /// views can keep them in sight (SC-010).
+    pub fn unverified_targets(&self) -> Vec<&Target> {
+        self.targets.iter().filter(|t| !t.verify_tls).collect()
     }
 
     /// Adds a message, dropping the oldest ones beyond [`MAX_MESSAGES`].
@@ -127,7 +192,11 @@ impl AppState {
         match event {
             Event::Started { port } => {
                 self.port = Some(port);
-                vec![Command::ListSets, Command::ListResponses]
+                vec![
+                    Command::ListSets,
+                    Command::ListResponses,
+                    Command::ListTargets,
+                ]
             }
             Event::ModeChanged(mode) => {
                 self.mode = mode;
@@ -138,10 +207,14 @@ impl AppState {
                 let changed = active != self.active_set;
                 self.sets = sets;
                 self.active_set = active;
+                let mut follow_up = vec![Command::ListResponses];
                 if changed {
                     self.clear_selection();
+                    // The targets belong to the set: show none until the new ones arrive.
+                    self.targets.clear();
+                    follow_up.push(Command::ListTargets);
                 }
-                vec![Command::ListResponses]
+                follow_up
             }
             Event::ResponsesListed(list) => {
                 self.responses = list;
@@ -177,6 +250,24 @@ impl AppState {
                 );
                 Vec::new()
             }
+            Event::TargetsListed { set, targets } => {
+                if set == self.active_set {
+                    self.targets = targets;
+                    self.target_listings += 1;
+                }
+                Vec::new()
+            }
+            Event::TargetRejected { prefix, error } => {
+                self.target_rejections += 1;
+                self.push_message(
+                    Severity::Error,
+                    format!(
+                        "Destino «{prefix}» rechazado: {}",
+                        describe_target_error(&error)
+                    ),
+                );
+                Vec::new()
+            }
             Event::Warning { kind, message } => {
                 self.apply_warning(kind, &message);
                 Vec::new()
@@ -193,6 +284,8 @@ impl AppState {
             let text = match entry.status {
                 Some(504) => format!("Sin respuesta en caché para {}", entry.url),
                 Some(502) => format!("Fallo de red al pedir {}", entry.url),
+                Some(404) => format!("Sin destino configurado para {}", entry.url),
+                Some(508) => format!("El destino de {} apunta al propio proxy", entry.url),
                 _ => format!("Error al procesar {}", entry.url),
             };
             self.push_message(Severity::Error, text);
@@ -229,6 +322,16 @@ impl AppState {
                 (Severity::Warning, format!("Entrada de caché dañada, se ignora: {message}"))
             }
             WarningKind::CommandFailed => (Severity::Error, message.to_string()),
+            WarningKind::CorruptTargets => (
+                Severity::Warning,
+                format!("Destinos dañados, se ignoran: {message}"),
+            ),
+            WarningKind::UpstreamCertificateRejected => (
+                Severity::Error,
+                format!(
+                    "El certificado del servidor no es de confianza; puedes marcar «No verificar el certificado» en ese destino: {message}"
+                ),
+            ),
         };
         self.push_message(severity, text);
     }

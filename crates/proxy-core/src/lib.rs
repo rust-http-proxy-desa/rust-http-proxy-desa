@@ -6,6 +6,7 @@ pub mod api;
 pub mod commands;
 pub mod config;
 pub mod core;
+pub mod cors;
 pub mod engine;
 pub mod error;
 pub mod headers;
@@ -14,6 +15,7 @@ pub mod mode;
 pub mod secrets;
 pub mod server;
 pub mod store;
+pub mod targets;
 pub mod tls;
 pub mod upstream;
 

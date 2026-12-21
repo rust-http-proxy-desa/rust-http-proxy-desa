@@ -24,6 +24,10 @@ pub struct FakeUpstream {
     pub hits: Arc<AtomicUsize>,
     /// Headers of the most recent request, lower-cased names.
     pub last_headers: Arc<Mutex<Vec<(String, String)>>>,
+    /// Path and query of the most recent request, exactly as received.
+    pub last_uri: Arc<Mutex<String>>,
+    /// Method of the most recent request.
+    pub last_method: Arc<Mutex<String>>,
     stop: Option<watch::Sender<bool>>,
     /// Whether the server speaks TLS.
     pub tls: bool,
@@ -48,18 +52,31 @@ impl FakeUpstream {
     }
 }
 
+/// What the fake upstream remembers about the requests it receives.
+#[derive(Clone, Default)]
+struct Recorder {
+    hits: Arc<AtomicUsize>,
+    last_headers: Arc<Mutex<Vec<(String, String)>>>,
+    last_uri: Arc<Mutex<String>>,
+    last_method: Arc<Mutex<String>>,
+}
+
 async fn respond(
     request: Request<Incoming>,
-    hits: Arc<AtomicUsize>,
-    last: Arc<Mutex<Vec<(String, String)>>>,
+    recorder: Recorder,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
-    hits.fetch_add(1, Ordering::SeqCst);
+    recorder.hits.fetch_add(1, Ordering::SeqCst);
     let seen = request
         .headers()
         .iter()
         .map(|(n, v)| (n.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
-    *last.lock().unwrap() = seen;
+    *recorder.last_headers.lock().unwrap() = seen;
+    *recorder.last_uri.lock().unwrap() = request
+        .uri()
+        .path_and_query()
+        .map_or_else(String::new, |p| p.as_str().to_string());
+    *recorder.last_method.lock().unwrap() = request.method().to_string();
     let path = request.uri().path().to_string();
     let query = request.uri().query().unwrap_or("").to_string();
     let method = request.method().to_string();
@@ -89,6 +106,18 @@ async fn respond(
         "/missing" => Response::builder()
             .status(404)
             .body(Full::new(Bytes::from_static(b"nope"))),
+        // A server with its own, different idea of CORS.
+        "/cors" => builder
+            .header("content-type", "text/plain")
+            .header("access-control-allow-origin", "https://otro.example")
+            .header("access-control-allow-credentials", "true")
+            .header("access-control-allow-methods", "DELETE")
+            .header("access-control-expose-headers", "x-secret-thing")
+            .body(Full::new(Bytes::from_static(b"cors"))),
+        "/slow" => {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            builder.body(Full::new(Bytes::from_static(b"slow")))
+        }
         _ => builder.body(Full::new(Bytes::from(format!(
             "{method} {path}?{query} body={}",
             String::from_utf8_lossy(&body)
@@ -156,15 +185,11 @@ pub async fn spawn_tls_upstream() -> (FakeUpstream, Vec<u8>) {
     (upstream, ca_cert.pem().into_bytes())
 }
 
-async fn serve_io<I>(
-    io: I,
-    hits: Arc<AtomicUsize>,
-    last: Arc<Mutex<Vec<(String, String)>>>,
-    mut stop: watch::Receiver<bool>,
-) where
+async fn serve_io<I>(io: I, recorder: Recorder, mut stop: watch::Receiver<bool>)
+where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
-    let service = service_fn(move |r| respond(r, Arc::clone(&hits), Arc::clone(&last)));
+    let service = service_fn(move |r| respond(r, recorder.clone()));
     let connection = hyper::server::conn::http1::Builder::new().serve_connection(io, service);
     // Going offline also drops the connections already open.
     tokio::select! {
@@ -176,27 +201,26 @@ async fn serve_io<I>(
 async fn spawn_with(tls: Option<tokio_rustls::TlsAcceptor>) -> FakeUpstream {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let last_headers = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Recorder::default();
     let (stop_tx, mut stop_rx) = watch::channel(false);
-    let (h, l) = (Arc::clone(&hits), Arc::clone(&last_headers));
+    let shared = recorder.clone();
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 _ = stop_rx.changed() => break,
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
-                    let (h, l) = (Arc::clone(&h), Arc::clone(&l));
+                    let recorder = shared.clone();
                     let stop = stop_rx.clone();
                     let tls = tls.clone();
                     tokio::spawn(async move {
                         match tls {
                             Some(acceptor) => {
                                 if let Ok(stream) = acceptor.accept(stream).await {
-                                    serve_io(TokioIo::new(stream), h, l, stop).await;
+                                    serve_io(TokioIo::new(stream), recorder, stop).await;
                                 }
                             }
-                            None => serve_io(TokioIo::new(stream), h, l, stop).await,
+                            None => serve_io(TokioIo::new(stream), recorder, stop).await,
                         }
                     });
                 }
@@ -206,8 +230,10 @@ async fn spawn_with(tls: Option<tokio_rustls::TlsAcceptor>) -> FakeUpstream {
     });
     FakeUpstream {
         addr,
-        hits,
-        last_headers,
+        hits: recorder.hits,
+        last_headers: recorder.last_headers,
+        last_uri: recorder.last_uri,
+        last_method: recorder.last_method,
         stop: Some(stop_tx),
         tls: false,
     }
@@ -240,6 +266,28 @@ impl TestProxy {
 
     pub fn data_dir(&self) -> std::path::PathBuf {
         self.dir.path().join("data")
+    }
+
+    /// `http://127.0.0.1:<port>`: what an app uses as its base address.
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port())
+    }
+
+    /// Writes `targets.json` of `set` by hand (the proxy rereads it on every request).
+    pub fn write_targets(&self, set: &str, json: &str) {
+        let path = self.data_dir().join("sets").join(set).join("targets.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, json).unwrap();
+    }
+
+    /// A client that talks to the proxy as if it were the server: no proxy
+    /// settings, relative paths against [`TestProxy::base_url`].
+    pub fn plain_client(&self) -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
     }
 
     /// A client that sends everything through the proxy.
@@ -302,4 +350,15 @@ impl TestProxy {
         walk(&self.data_dir().join("sets"), &mut out);
         out
     }
+}
+
+/// Contents of a `targets.json` with one verifying target per `(prefix, address)`.
+pub fn targets_json(entries: &[(&str, &str)]) -> String {
+    let targets: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|(prefix, address)| {
+            serde_json::json!({ "prefix": prefix, "address": address, "verify_tls": true })
+        })
+        .collect();
+    serde_json::json!({ "schema_version": 1, "targets": targets }).to_string()
 }

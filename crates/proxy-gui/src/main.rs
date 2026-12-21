@@ -12,8 +12,9 @@ use proxy_gui::report::{self, Fatal};
 
 fn main() -> ExitCode {
     // Without a console, an error that ends the app would go unseen: it is
-    // logged and shown in a dialog instead.
-    let log = report::log_path(&proxy_core::config::default_config_dir());
+    // logged next to the executable and shown in a dialog instead.
+    let exe = std::env::current_exe().ok();
+    let log = report::log_path_beside(exe.as_deref(), &proxy_core::config::default_config_dir());
     report::install_panic_hook(log.clone());
     let fatal = match panic::catch_unwind(AssertUnwindSafe(run)) {
         Ok(Ok(())) => return ExitCode::SUCCESS,
@@ -26,7 +27,9 @@ fn main() -> ExitCode {
 
 fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 650.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1100.0, 700.0])
+            .with_min_inner_size([860.0, 520.0]),
         ..Default::default()
     };
     eframe::run_native(

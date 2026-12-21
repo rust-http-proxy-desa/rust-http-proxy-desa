@@ -93,7 +93,7 @@ async fn a_corrupt_cache_file_is_ignored_with_a_warning_and_the_proxy_keeps_work
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_request_with_a_bad_form_gets_a_clear_400_not_a_crash() {
+async fn a_relative_request_without_a_target_gets_a_404_no_target() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let proxy = TestProxy::start(Mode::Passthrough);
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port()))
@@ -101,6 +101,27 @@ async fn a_request_with_a_bad_form_gets_a_clear_400_not_a_crash() {
         .unwrap();
     stream
         .write_all(b"GET /not-absolute HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
+    assert!(
+        reply.to_lowercase().contains("x-proxy-cache: no-target"),
+        "{reply}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_with_a_bad_form_gets_a_clear_400_not_a_crash() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let proxy = TestProxy::start(Mode::Passthrough);
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port()))
+        .await
+        .unwrap();
+    // Asterisk-form: neither an absolute URL nor a path, so there is nothing to route.
+    stream
+        .write_all(b"OPTIONS * HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
         .await
         .unwrap();
     let mut reply = String::new();
