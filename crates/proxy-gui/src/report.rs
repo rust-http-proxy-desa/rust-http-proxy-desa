@@ -10,6 +10,9 @@ use std::any::Any;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 /// File name of the error log.
 pub const LOG_FILE: &str = "proxy-gui.log";
@@ -40,16 +43,63 @@ pub fn log_path_beside(exe: Option<&Path>, config_dir: &Path) -> PathBuf {
     }
 }
 
-/// Text of the entry written when the app starts. Together with the `exit`
-/// entry written on a clean close, it shows whether a run that left no error
-/// behind reached `main` and ended normally or was killed from outside.
-pub fn start_entry(exe: Option<&Path>) -> String {
+/// Text of the entry written when the app starts. Together with the later
+/// milestones and the `exit` entry written on a clean close, it shows how far
+/// a run that left no error behind got. It also records where the app looks
+/// for its files (`home`) and the graphics backend forced from outside.
+pub fn start_entry(exe: Option<&Path>, home: &Path) -> String {
     let exe = exe.map_or_else(|| "unknown".to_string(), |p| p.display().to_string());
+    let backend = std::env::var("WGPU_BACKEND").unwrap_or_else(|_| "not set".to_string());
     format!(
-        "proxy-gui {} started, pid {}, exe {exe}",
+        "proxy-gui {} started, pid {}, exe {exe}, home {}, WGPU_BACKEND {backend}",
         env!("CARGO_PKG_VERSION"),
-        std::process::id()
+        std::process::id(),
+        home.display()
     )
+}
+
+static LOG: OnceLock<PathBuf> = OnceLock::new();
+static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
+
+/// Sets the log that [`note`] writes to. Only the first call has an effect.
+pub fn set_log(path: PathBuf) {
+    let _ = LOG.set(path);
+}
+
+/// Appends a milestone to the log set with [`set_log`]. Best effort: a run
+/// that cannot write its log must not stop because of it.
+pub fn note(kind: &str, message: &str) {
+    if let Some(log) = LOG.get() {
+        let _ = append(log, kind, message);
+    }
+}
+
+/// Records that the window drew its first frame; only the first call writes.
+pub fn first_frame() {
+    if !FIRST_FRAME.swap(true, Ordering::Relaxed) {
+        note("ready", "first frame drawn");
+    }
+}
+
+/// Starts a thread that, if no frame was drawn after `after`, notes it. That
+/// tells a run that is stuck (still alive, nothing shown) from one that died.
+pub fn watch_for_stall(after: Duration) {
+    let spawned = std::thread::Builder::new()
+        .name("stall-watch".to_string())
+        .spawn(move || {
+            std::thread::sleep(after);
+            if !FIRST_FRAME.load(Ordering::Relaxed) {
+                note(
+                    "stall",
+                    &format!(
+                        "no frame drawn after {} s: the app is still running but shows nothing",
+                        after.as_secs()
+                    ),
+                );
+            }
+        });
+    // Without the watcher the app still works; there is nowhere to report it.
+    drop(spawned);
 }
 
 /// Appends one timestamped entry to the log, creating the file and its
@@ -108,8 +158,8 @@ pub fn dialog_text(fatal: &Fatal, log: &Path, logged: Result<(), &io::Error>) ->
             "No se pudo abrir la ventana: {error}\n\n\
              Suele pasar cuando no hay una tarjeta gráfica compatible, por ejemplo en \
              una máquina virtual sin aceleración 3D o por Escritorio remoto. Puedes \
-             probar a definir la variable de entorno WGPU_BACKEND con dx12, vulkan u \
-             opengl."
+             probar a definir la variable de entorno WGPU_BACKEND con otro backend: \
+             dx12 (el de Windows por defecto), vulkan u opengl."
         ),
         Fatal::Panic(error) => {
             format!("La aplicación se cerró por un error interno: {error}")

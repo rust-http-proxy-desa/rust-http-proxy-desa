@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod editor;
+pub mod graphics;
 pub mod report;
 pub mod state;
 pub mod targets_form;

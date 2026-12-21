@@ -43,6 +43,17 @@ fn bar_frame(ui: &egui::Ui, vertical: i8) -> egui::Frame {
 impl ProxyApp {
     /// Creates the app and tries to start the core.
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let graphics = cc.wgpu_render_state.as_ref().map_or_else(
+            || "unknown graphics".to_string(),
+            |state| {
+                let info = state.adapter.get_info();
+                format!("{:?} on {}", info.backend, info.name)
+            },
+        );
+        crate::report::note(
+            "init",
+            &format!("window and graphics ready ({graphics}); creating the app"),
+        );
         let port = std::env::var("PROXY_PORT")
             .ok()
             .and_then(|p| p.parse().ok())
@@ -74,10 +85,15 @@ impl ProxyApp {
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
         match Core::start(config, Some(notify)) {
             Ok(handle) => {
+                crate::report::note("core", &format!("listening on {}", handle.local_addr()));
                 self.handle = Some(handle);
                 self.start_error = None;
             }
-            Err(e) => self.start_error = Some(describe_start_error(&e)),
+            Err(e) => {
+                let message = describe_start_error(&e);
+                crate::report::note("core", &format!("could not start: {message}"));
+                self.start_error = Some(message);
+            }
         }
     }
 
@@ -196,6 +212,7 @@ impl ProxyApp {
 
 impl eframe::App for ProxyApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        crate::report::first_frame();
         self.drain_events();
         let mut commands: Vec<Command> = Vec::new();
 

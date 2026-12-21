@@ -209,23 +209,44 @@ cuadro de diálogo con el error y la ruta del log. Si la carpeta del ejecutable 
 escritura (por ejemplo, `C:\Program Files`), el diálogo lo dice; mueve el ejecutable a una
 carpeta propia.
 
-Cada ejecución anota una línea `[start]` y, si termina bien, una `[exit]`. Cómo leerlo:
+Cada ejecución anota en ese log los pasos que va completando, con su hora:
+
+| Línea | Significa |
+|-------|-----------|
+| `[start]` | El programa arrancó. Indica versión, ruta del ejecutable, carpeta de datos (`home`) y `WGPU_BACKEND`. |
+| `[init]` | La ventana y los gráficos se crearon bien. |
+| `[core]` | El proxy escucha en la dirección indicada, o dice por qué no pudo arrancar. |
+| `[ready]` | Se dibujó el primer cuadro: la ventana ya se ve. |
+| `[stall]` | Pasaron 15 s sin dibujar nada: el programa sigue vivo pero atascado. |
+| `[exit]` | Se cerró con normalidad. |
+| `[panic]` / `[fatal]` | Error: el motivo está en esa misma línea. |
+
+Cómo leerlo:
 
 - **No hay `proxy-gui.log`:** el programa ni siquiera llegó a ejecutarse. Windows lo bloqueó
   (SmartScreen o el antivirus: mira el historial de protección de Windows Defender) o falta
   una DLL del sistema (Visual C++ Redistributable).
-- **Hay `[start]` pero no `[exit]` ni `[fatal]`:** el proceso murió desde fuera, por ejemplo
-  por un fallo del controlador gráfico. El detalle está en el Visor de eventos de Windows →
-  *Registros de Windows* → *Aplicación*, entrada «Error de aplicación».
-- **Hay `[fatal]` o `[panic]`:** el motivo está en esa misma línea.
+- **El log termina en `[start]`:** falló al crear la ventana o los gráficos. Si además no hay
+  `[stall]`, el proceso murió, normalmente por el controlador gráfico (mira el Visor de
+  eventos → *Registros de Windows* → *Aplicación*, entrada «Error de aplicación»). Prueba otro
+  backend, como se explica abajo.
+- **Termina en `[init]` o `[core]` con `[stall]`:** los gráficos funcionan; se atascó al
+  arrancar el proxy.
 
-Lo más habitual es que no haya una tarjeta gráfica compatible, por ejemplo en una máquina
-virtual sin aceleración 3D o por Escritorio remoto. Activa la aceleración 3D o prueba otro
-backend gráfico con la variable `WGPU_BACKEND` (`dx12`, `vulkan` u `opengl`):
+En Windows la interfaz usa DirectX 12 por defecto: con Vulkan, el backend que elige wgpu si
+no se le dice otro, algunos equipos (portátiles con dos GPU, capas de Vulkan de terceros) se
+cuelgan o cierran el programa sin mostrar nada.
+
+Si aun así no abre, lo más habitual es que no haya una tarjeta gráfica compatible, por
+ejemplo en una máquina virtual sin aceleración 3D o por Escritorio remoto. Activa la
+aceleración 3D o prueba otro backend gráfico con la variable `WGPU_BACKEND` (`dx12`,
+`vulkan` u `opengl`); el valor que definas sustituye al de Windows:
 
 ```powershell
 $env:WGPU_BACKEND="opengl"; .\proxy-gui.exe
 ```
+
+El paso `[init]` del log indica el backend y la GPU con los que se abrió la ventana.
 
 ## Desarrollo
 

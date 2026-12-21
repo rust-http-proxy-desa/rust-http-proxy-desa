@@ -40,12 +40,35 @@ fn without_a_known_executable_folder_the_log_falls_back_to_the_config_directory(
 }
 
 #[test]
-fn the_start_entry_names_the_version_and_the_executable() {
+fn the_start_entry_names_the_version_the_executable_and_the_home() {
     let exe = Path::new("app").join("proxy-gui.exe");
-    let text = report::start_entry(Some(&exe));
+    let text = report::start_entry(Some(&exe), Path::new("home"));
     assert!(text.contains(env!("CARGO_PKG_VERSION")), "{text}");
     assert!(text.contains(&exe.display().to_string()), "{text}");
-    assert!(report::start_entry(None).contains("exe unknown"));
+    assert!(text.contains("home home"), "{text}");
+    assert!(text.contains("WGPU_BACKEND"), "{text}");
+    assert!(report::start_entry(None, Path::new("h")).contains("exe unknown"));
+}
+
+/// The one test that touches the process-wide log, so the order is fixed.
+#[test]
+fn milestones_stall_and_first_frame_go_to_the_log_that_was_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("proxy-gui.log");
+    report::note("early", "before the log is set: dropped");
+    report::set_log(log.clone());
+    report::note("init", "graphics ready");
+
+    report::watch_for_stall(std::time::Duration::from_millis(50));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    report::first_frame();
+    report::first_frame();
+
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(!text.contains("early"), "{text}");
+    assert!(text.contains("[init] graphics ready"), "{text}");
+    assert!(text.contains("[stall] no frame drawn"), "{text}");
+    assert_eq!(text.matches("[ready]").count(), 1, "{text}");
 }
 
 #[test]
