@@ -204,10 +204,20 @@ macOS 15 o posterior, intenta abrirlo una vez y luego ve a *Ajustes del Sistema*
 ## Si la interfaz no abre
 
 Si `proxy-gui` se cierra sin mostrar nada, el motivo queda en `proxy-gui.log`, **en la misma
-carpeta que el ejecutable** (`proxy-gui.exe` en Windows). El archivo solo existe si hubo un
-error. En Windows, además, aparece un cuadro de diálogo con el error y la ruta del log. Si la
-carpeta del ejecutable no admite escritura (por ejemplo, `C:\Program Files`), el diálogo lo
-dice; mueve el ejecutable a una carpeta propia.
+carpeta que el ejecutable** (`proxy-gui.exe` en Windows). En Windows, además, aparece un
+cuadro de diálogo con el error y la ruta del log. Si la carpeta del ejecutable no admite
+escritura (por ejemplo, `C:\Program Files`), el diálogo lo dice; mueve el ejecutable a una
+carpeta propia.
+
+Cada ejecución anota una línea `[start]` y, si termina bien, una `[exit]`. Cómo leerlo:
+
+- **No hay `proxy-gui.log`:** el programa ni siquiera llegó a ejecutarse. Windows lo bloqueó
+  (SmartScreen o el antivirus: mira el historial de protección de Windows Defender) o falta
+  una DLL del sistema (Visual C++ Redistributable).
+- **Hay `[start]` pero no `[exit]` ni `[fatal]`:** el proceso murió desde fuera, por ejemplo
+  por un fallo del controlador gráfico. El detalle está en el Visor de eventos de Windows →
+  *Registros de Windows* → *Aplicación*, entrada «Error de aplicación».
+- **Hay `[fatal]` o `[panic]`:** el motivo está en esa misma línea.
 
 Lo más habitual es que no haya una tarjeta gráfica compatible, por ejemplo en una máquina
 virtual sin aceleración 3D o por Escritorio remoto. Activa la aceleración 3D o prueba otro

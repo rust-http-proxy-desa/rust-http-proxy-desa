@@ -16,8 +16,14 @@ fn main() -> ExitCode {
     let exe = std::env::current_exe().ok();
     let log = report::log_path_beside(exe.as_deref(), &proxy_core::config::default_config_dir());
     report::install_panic_hook(log.clone());
+    // A run that leaves `start` but neither `exit` nor `fatal` was killed from
+    // outside (a driver crash, antivirus, the task manager).
+    let _ = report::append(&log, "start", &report::start_entry(exe.as_deref()));
     let fatal = match panic::catch_unwind(AssertUnwindSafe(run)) {
-        Ok(Ok(())) => return ExitCode::SUCCESS,
+        Ok(Ok(())) => {
+            let _ = report::append(&log, "exit", "closed normally");
+            return ExitCode::SUCCESS;
+        }
         Ok(Err(e)) => Fatal::Window(e.to_string()),
         Err(payload) => Fatal::Panic(report::payload_text(&*payload)),
     };

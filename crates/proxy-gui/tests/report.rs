@@ -40,6 +40,15 @@ fn without_a_known_executable_folder_the_log_falls_back_to_the_config_directory(
 }
 
 #[test]
+fn the_start_entry_names_the_version_and_the_executable() {
+    let exe = Path::new("app").join("proxy-gui.exe");
+    let text = report::start_entry(Some(&exe));
+    assert!(text.contains(env!("CARGO_PKG_VERSION")), "{text}");
+    assert!(text.contains(&exe.display().to_string()), "{text}");
+    assert!(report::start_entry(None).contains("exe unknown"));
+}
+
+#[test]
 fn a_window_failure_names_the_error_the_graphics_hint_and_the_log() {
     let log = Path::new("cfg").join("proxy-gui.log");
     let text = report::dialog_text(&Fatal::Window("no suitable adapter".into()), &log, Ok(()));

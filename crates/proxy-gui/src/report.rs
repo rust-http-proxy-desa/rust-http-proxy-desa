@@ -40,6 +40,18 @@ pub fn log_path_beside(exe: Option<&Path>, config_dir: &Path) -> PathBuf {
     }
 }
 
+/// Text of the entry written when the app starts. Together with the `exit`
+/// entry written on a clean close, it shows whether a run that left no error
+/// behind reached `main` and ended normally or was killed from outside.
+pub fn start_entry(exe: Option<&Path>) -> String {
+    let exe = exe.map_or_else(|| "unknown".to_string(), |p| p.display().to_string());
+    format!(
+        "proxy-gui {} started, pid {}, exe {exe}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id()
+    )
+}
+
 /// Appends one timestamped entry to the log, creating the file and its
 /// directory when they do not exist yet.
 pub fn append(log: &Path, kind: &str, message: &str) -> io::Result<()> {
