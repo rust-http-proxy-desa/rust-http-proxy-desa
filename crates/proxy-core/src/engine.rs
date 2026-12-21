@@ -116,7 +116,13 @@ pub(crate) fn loop_response() -> ProxyResponse {
 
 /// Keeps the exchange of a traffic entry in the inspector. It must be called
 /// before the entry is emitted, so a client that sees the entry can ask for it.
-fn inspect(shared: &Shared, entry: &TrafficEntry, request: Message, response: &ProxyResponse) {
+fn inspect(
+    shared: &Shared,
+    entry: &TrafficEntry,
+    request: Message,
+    response: &ProxyResponse,
+    origin: Origin,
+) {
     shared.inspector.record(Exchange {
         id: entry.id,
         method: entry.method.clone(),
@@ -128,7 +134,17 @@ fn inspect(shared: &Shared, entry: &TrafficEntry, request: Message, response: &P
         status: response.status,
         request,
         response: Message::from_response(&response.headers, &response.body),
+        request_sha256: origin.body_sha256,
+        verify_tls: origin.verify_tls,
+        via_target: origin.via_target,
     });
+}
+
+/// What the inspector remembers about how a request arrived.
+struct Origin {
+    body_sha256: String,
+    verify_tls: bool,
+    via_target: bool,
 }
 
 /// Emits the traffic entry of a request the proxy answered by itself, without
@@ -151,11 +167,18 @@ pub(crate) fn emit_local_error(
         url_warning: false,
         at: now(),
     };
+    // The body was not read, and only relative requests get here, so a target
+    // was looked for.
     inspect(
         shared,
         &entry,
         Message::from_request(headers, &Bytes::new()),
         response,
+        Origin {
+            body_sha256: sha256_hex(b""),
+            verify_tls: true,
+            via_target: true,
+        },
     );
     shared.emitter.emit(Event::Traffic(entry));
 }
@@ -184,12 +207,21 @@ fn from_stored(stored: &StoredResponse, tag: &str) -> Result<ProxyResponse, Core
 
 /// Handles one request and emits its traffic entry.
 pub(crate) async fn handle(shared: &Shared, request: ProxyRequest) -> ProxyResponse {
+    handle_traced(shared, request).await.0
+}
+
+/// Like [`handle`], and also says the number of the traffic entry it emitted.
+pub(crate) async fn handle_traced(shared: &Shared, request: ProxyRequest) -> (ProxyResponse, u64) {
     let mode = shared.mode();
-    let key = RequestKey::compute(request.method.as_str(), &request.url, &request.body);
+    // The body is hashed once: the key, the stored response and the inspector
+    // all use the same hash.
+    let body_sha256 = sha256_hex(&request.body);
+    let key = RequestKey::from_body_hash(request.method.as_str(), &request.url, &body_sha256);
     let url_warning = secrets::url_looks_secret(&request.url);
-    let (response, source) = resolve(shared, mode, &request, &key, url_warning).await;
+    let (response, source) = resolve(shared, mode, &request, &key, &body_sha256, url_warning).await;
+    let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
     let entry = TrafficEntry {
-        id: shared.next_id.fetch_add(1, Ordering::Relaxed),
+        id,
         method: request.method.to_string(),
         url: request.url.clone(),
         status: Some(response.status),
@@ -204,9 +236,14 @@ pub(crate) async fn handle(shared: &Shared, request: ProxyRequest) -> ProxyRespo
         &entry,
         Message::from_request(&request.headers, &request.body),
         &response,
+        Origin {
+            body_sha256,
+            verify_tls: request.verify_tls,
+            via_target: request.via_target,
+        },
     );
     shared.emitter.emit(Event::Traffic(entry));
-    response
+    (response, id)
 }
 
 async fn resolve(
@@ -214,10 +251,11 @@ async fn resolve(
     mode: Mode,
     request: &ProxyRequest,
     key: &RequestKey,
+    body_sha256: &str,
     url_warning: bool,
 ) -> (ProxyResponse, Source) {
     match mode {
-        Mode::Record => record(shared, request, key, url_warning).await,
+        Mode::Record => record(shared, request, key, body_sha256, url_warning).await,
         Mode::ReplayOnly => replay(shared, key),
         Mode::CacheFallback => fallback(shared, request, key).await,
         Mode::Passthrough => forward(shared, request).await,
@@ -305,6 +343,7 @@ async fn record(
     shared: &Shared,
     request: &ProxyRequest,
     key: &RequestKey,
+    body_sha256: &str,
     url_warning: bool,
 ) -> (ProxyResponse, Source) {
     let upstream = match send_upstream(shared, request).await {
@@ -322,7 +361,8 @@ async fn record(
                 request.url
             ),
         );
-    } else if let Err(e) = store_response(shared, request, key, &upstream, url_warning) {
+    } else if let Err(e) = store_response(shared, request, key, body_sha256, &upstream, url_warning)
+    {
         shared.emitter.warn(
             WarningKind::CommandFailed,
             format!("could not store response: {e}"),
@@ -344,6 +384,7 @@ fn store_response(
     shared: &Shared,
     request: &ProxyRequest,
     key: &RequestKey,
+    body_sha256: &str,
     upstream: &UpstreamResponse,
     url_warning: bool,
 ) -> Result<(), CoreError> {
@@ -353,7 +394,7 @@ fn store_response(
         request: RequestInfo {
             method: request.method.to_string(),
             url: request.url.clone(),
-            body_sha256: sha256_hex(&request.body),
+            body_sha256: body_sha256.to_string(),
         },
         response: ResponseData::from_parts(
             upstream.status,

@@ -4,6 +4,7 @@
 use proxy_core::headers::is_forbidden;
 use proxy_core::store::{BodyEncoding, ResponseData, StoredResponse};
 
+use crate::body_text::RICH_BODY_BYTES;
 use crate::state::Detail;
 
 /// Text fields of the editor plus the response they were loaded from.
@@ -14,6 +15,9 @@ pub struct EditorState {
     pub body: String,
     /// The body is not valid UTF-8 and is shown but not editable.
     pub body_is_binary: bool,
+    /// The body is a text above `RICH_BODY_BYTES`: it is loaded whole to be
+    /// shown, but it is kept as it is.
+    pub body_too_large: bool,
     /// Message shown under the editor when the text cannot be saved.
     pub error: Option<String>,
     base: Option<StoredResponse>,
@@ -29,8 +33,19 @@ pub fn format_headers(headers: &[(String, String)]) -> String {
         .join("\n")
 }
 
-/// Parses `name: value` lines; blank lines are ignored.
+/// Parses `name: value` lines; blank lines are ignored. Headers with session
+/// secrets are refused: a stored response must never hold them.
 pub fn parse_headers(text: &str) -> Result<Vec<(String, String)>, String> {
+    parse_lines(text, true)
+}
+
+/// Like [`parse_headers`], but any header is accepted: a request that is sent
+/// again may carry credentials, which are sent and never kept.
+pub fn parse_header_lines(text: &str) -> Result<Vec<(String, String)>, String> {
+    parse_lines(text, false)
+}
+
+fn parse_lines(text: &str, refuse_secrets: bool) -> Result<Vec<(String, String)>, String> {
     let mut headers = Vec::new();
     for (index, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
@@ -46,7 +61,7 @@ pub fn parse_headers(text: &str) -> Result<Vec<(String, String)>, String> {
                 index + 1
             ));
         }
-        if is_forbidden(name) {
+        if refuse_secrets && is_forbidden(name) {
             return Err(format!(
                 "La cabecera «{name}» no se puede guardar (contiene secretos de sesión)"
             ));
@@ -95,8 +110,24 @@ impl EditorState {
         } else {
             entry.response.body.clone()
         };
+        self.body_too_large = !self.body_is_binary && self.body.len() > RICH_BODY_BYTES;
         self.error = None;
         self.base = Some(entry.clone());
+    }
+
+    /// Whether the body can be changed here: it is neither binary nor too big.
+    pub fn body_editable(&self) -> bool {
+        !self.body_is_binary && !self.body_too_large
+    }
+
+    /// Whether a field differs from the response it was loaded from.
+    pub fn is_dirty(&self) -> bool {
+        let Some(base) = &self.base else {
+            return false;
+        };
+        self.status != base.response.status.to_string()
+            || self.headers != format_headers(&base.response.headers)
+            || (self.body_editable() && self.body != base.response.body)
     }
 
     /// Restores the fields from the response they were loaded from.
@@ -121,7 +152,7 @@ impl EditorState {
             return Err("El estado debe ser un número entre 100 y 599".to_string());
         }
         let headers = parse_headers(&self.headers)?;
-        let response = if self.body_is_binary {
+        let response = if !self.body_editable() {
             ResponseData {
                 status,
                 headers,

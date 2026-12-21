@@ -137,9 +137,16 @@ Haz clic en cualquier entrada de la columna **Tráfico** y el panel central mues
 una, con botón *Copiar* para el cuerpo. Sirve en **todos los modos**, también en *Pasar* y con
 peticiones autenticadas, que no se guardan en la caché.
 
+El cuerpo se ve **completo**, sin cortes ni cajas con barra de desplazamiento propia: la
+petición y la respuesta se desplazan juntas con la ventana. El JSON se muestra con sangría y
+**colores** (claves, textos, números, booleanos, `null` y signos). Por encima de 512 KiB el
+cuerpo sigue viéndose entero, pero como texto plano y sin colores, para que la ventana no se
+ponga lenta; la interfaz lo avisa.
+
 - El inspector **vive solo en memoria**: no escribe nada en disco y se vacía al cerrar la app.
   Recuerda las últimas 1000 peticiones (y como mucho 64 MB de cuerpos); de una más antigua
-  dirá que ya no está disponible. Un cuerpo de más de 8 MB se corta y se avisa.
+  dirá que ya no está disponible. Un cuerpo de más de 8 MB se corta y se avisa; ese cuerpo
+  incompleto no se puede editar ni reenviar.
 - Los valores de `Authorization`, `Cookie`, `Set-Cookie` y similares **nunca entran**: la
   cabecera aparece con «oculto» en lugar de su valor.
 - La respuesta es la que dio el servidor (o la caché), **sin** las cabeceras CORS que el proxy
@@ -152,9 +159,35 @@ peticiones autenticadas, que no se guardan en la caché.
 
 ## Editar una respuesta
 
-Desde la interfaz: selecciona una respuesta, cambia estado, cabeceras o cuerpo y pulsa
-*Guardar edición*. La edición **tiene prioridad** sobre la grabada y no se pierde si vuelves a
-grabar; *Descartar edición* recupera la grabada.
+Desde la interfaz hay dos sitios:
+
+- **En el propio inspector**: abre una entrada del tráfico y pulsa *Editar respuesta*. El
+  formulario trae el estado, las cabeceras (una por línea, `nombre: valor`) y el cuerpo; al
+  guardar, la edición queda en el conjunto activo. El botón está desactivado, con el motivo
+  al lado, cuando la respuesta no se puede editar (la dio el proxy sin procesar la petición,
+  el cuerpo está incompleto o viene en una compresión que no se sabe leer).
+- **En *Respuestas guardadas***: selecciona una respuesta, cambia estado, cabeceras o cuerpo y
+  pulsa *Guardar edición*.
+
+La edición **tiene prioridad** sobre la grabada y no se pierde si vuelves a grabar; *Descartar
+edición* recupera la grabada.
+
+Detalles del editor:
+
+- Las cabeceras con valor secreto (`Set-Cookie` y similares) y `X-Proxy-Cache` **no aparecen**
+  en el texto; el formulario dice cuáles se omiten. Escribir una cabecera secreta a mano se
+  rechaza: no se guardan sesiones.
+- Si **no tocas el cuerpo**, se conserva tal cual estaba (con su compresión, o sus bytes si era
+  binario o no era UTF-8). Si lo cambias, se guarda como texto sin compresión.
+- Un cuerpo JSON se colorea mientras lo escribes, aunque todavía esté a medias (por encima de
+  512 KiB se edita como texto plano, sin colores).
+- En un cuerpo JSON, *Dar formato* lo reindenta y *Compactar* lo deja en una línea; solo cambian
+  los espacios, no el orden de las claves ni los valores. Junto a los botones, un aviso dice
+  si el JSON es válido o dónde falla («JSON no válido: línea 3, columna 7 — …»). **Un JSON
+  inválido se puede guardar igualmente**: el aviso no lo impide.
+- Si hay cambios sin guardar y vas a otra entrada, a otro conjunto, a otra pantalla o borras el
+  conjunto activo, la interfaz pregunta antes de descartarlos. Cambiar de modo o recibir
+  tráfico nuevo no toca el formulario abierto.
 
 A mano: copia `sets/<conjunto>/responses/<clave>.json` a `sets/<conjunto>/overrides/<clave>.json`
 y edítalo. El proxy lo relee en cada petición, sin reiniciar.
@@ -169,6 +202,32 @@ Cada archivo guarda `request` (`method`, `url`, `body_sha256`), `response` (`sta
 `url_warning`. Un archivo con cabeceras prohibidas (`Set-Cookie`, `Cookie`, `Authorization`…)
 se rechaza como dañado. El contrato completo está en el repositorio de especificaciones
 (`specs/001-local-caching-proxy/contracts/cache-format.md`).
+
+## Reenviar una petición editada
+
+En el inspector, *Editar y reenviar* (junto a **Petición**) abre un formulario con el método, la
+dirección, las cabeceras y el cuerpo de la petición. Cambia lo que quieras y pulsa *Reenviar*: la
+petición sale como si la hubiera hecho tu app, y **el resultado aparece como una entrada nueva
+del tráfico**, marcada como *reenviada*.
+
+- **Se trata según el modo activo**, igual que cualquier otra petición: en *Pasar* va al
+  servidor real; en *Grabar* va al servidor real y guarda su respuesta; en *Solo caché*
+  responde lo guardado (o una edición) y, si no hay nada, `504`; en *Caché si falla la red*
+  prueba la red y, si falla, sirve lo guardado. La entrada original no cambia.
+- El método y la dirección se validan antes de enviar (`http://` o `https://`, sin usuario ni
+  contraseña ni fragmento `#`, y que no apunte al propio proxy); si algo no vale, el formulario
+  lo dice con el motivo y no se envía nada.
+- Las cabeceras `Authorization`, `Cookie` y `Proxy-Authorization` **sí se pueden escribir y se
+  envían**, pero no se guardan en ningún sitio (ver [qué se guarda](#qué-se-guarda-y-qué-no)). Las
+  de la petición original no aparecen en el texto, porque el inspector nunca guardó su valor:
+  si las necesitas, escríbelas.
+- Si no tocas el cuerpo, sale con los mismos bytes que el original. Si lo cambias, sale como el
+  texto que ves (sin `Content-Encoding` ni `Content-Length` heredados). Un cuerpo incompleto
+  (cortado al capturarlo) o en una compresión desconocida no se puede reenviar.
+- El *No verificar* del certificado de la petición original solo se hereda si la nueva va al
+  **mismo servidor** (esquema, nombre y puerto); en cualquier otro caso se verifica.
+- Si hay cambios sin guardar en la respuesta de la entrada abierta, la interfaz pregunta antes
+  de abrir el resultado del reenvío.
 
 ## HTTPS
 
@@ -194,6 +253,8 @@ ese tráfico; la interfaz avisa cuando un cliente rechaza el certificado.
   las direcciones cuyos parámetros parecen secretos. **Cuidado al compartir una caché.**
 - Dos peticiones son la misma si coinciden método, dirección completa y cuerpo; las cabeceras
   no cuentan.
+- Un [reenvío](#reenviar-una-petición-editada) en modo *Grabar* guarda **su respuesta** como
+  cualquier otra, pero nunca la petición: ni las cabeceras que escribiste ni el cuerpo.
 
 ## Si macOS no deja abrirlo
 
@@ -275,6 +336,12 @@ El paso `[init]` del log indica el backend y la GPU con los que se abrió la ven
 scripts/check.sh   # fmt, clippy -D warnings, tests y comprobación de que proxy-core no depende de la GUI
 ```
 
+En el perfil `dev` las dependencias de la interfaz (egui y su entorno) se compilan
+**optimizadas**: sin eso, dibujar un JSON grande con colores sería demasiado lento al depurar. La
+consecuencia es que la **primera compilación tarda más**; las siguientes no lo notan. Los tests
+de rendimiento del dibujo (`cargo test -p proxy-gui --release --test render_perf`) conviene
+correrlos en `release`.
+
 El proyecto es un workspace de tres crates:
 
 - `crates/proxy-core`: toda la lógica; no depende de la GUI.
@@ -284,4 +351,4 @@ El proyecto es un workspace de tres crates:
 Este repositorio contiene solo el código. Las reglas del proyecto (`constitución`), las
 especificaciones y el diseño viven en el repositorio de especificaciones (SDD), bajo
 `.specify/memory/constitution.md`, `specs/001-local-caching-proxy/` y
-`specs/002-upstream-targets/`.
+`specs/002-upstream-targets/` y `specs/003-json-body-editor/`.

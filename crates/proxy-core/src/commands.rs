@@ -1,11 +1,13 @@
 //! Execution of the commands sent by a client.
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use crate::api::{Command, Event, ResponseSummary, WarningKind};
 use crate::engine::{self, Shared};
 use crate::error::CoreError;
 use crate::key::RequestKey;
+use crate::resend;
 use crate::store::{Kind, StoredResponse};
 use crate::targets::{Target, TargetError};
 
@@ -212,7 +214,7 @@ fn delete_target(shared: &Shared, prefix: &str) {
 }
 
 /// Runs one command. `Shutdown` is handled by the caller.
-pub(crate) fn handle_command(shared: &Shared, command: Command) {
+pub(crate) fn handle_command(shared: &Arc<Shared>, command: Command) {
     match command {
         Command::SetMode(mode) => {
             shared.set_mode(mode);
@@ -277,6 +279,7 @@ pub(crate) fn handle_command(shared: &Shared, command: Command) {
             Ok(()) => shared.emitter.emit(Event::CaExported { path }),
             Err(e) => fail(shared, "export certificate", &e),
         },
+        Command::Resend(request) => resend::start(shared, *request),
         Command::ListTargets => emit_targets(shared),
         Command::SaveTarget {
             original_prefix,

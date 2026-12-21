@@ -4,7 +4,7 @@ use eframe::egui;
 use proxy_core::api::Command;
 
 use super::{source_color, source_label};
-use crate::state::AppState;
+use crate::state::{AppState, Navigation};
 use crate::theme;
 
 /// Draws the filter box and the traffic list; returns the commands triggered.
@@ -42,7 +42,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                             .inner_margin(egui::Margin::symmetric(6, 4))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                show_entry(ui, entry);
+                                show_entry(ui, entry, state.resent.contains_key(&entry.id));
                             });
                     })
                     .response
@@ -52,11 +52,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                 }
             }
         });
-    clicked.map(|id| state.inspect(id)).into_iter().collect()
+    clicked
+        .map(|id| state.navigate(Navigation::Inspect(id)))
+        .unwrap_or_default()
 }
 
 /// The two lines of one entry: method and address, then status and origin.
-fn show_entry(ui: &mut egui::Ui, entry: &proxy_core::api::TrafficEntry) {
+fn show_entry(ui: &mut egui::Ui, entry: &proxy_core::api::TrafficEntry, resent: bool) {
     ui.horizontal(|ui| {
         ui.colored_label(source_color(entry.source), "●");
         ui.label(egui::RichText::new(&entry.method).monospace().strong());
@@ -78,6 +80,13 @@ fn show_entry(ui: &mut egui::Ui, entry: &proxy_core::api::TrafficEntry) {
                 .small()
                 .weak(),
         );
+        if resent {
+            ui.label(
+                egui::RichText::new("reenviada")
+                    .small()
+                    .color(theme::ACCENT),
+            );
+        }
         if entry.url_warning {
             ui.colored_label(theme::WARNING, "⚠")
                 .on_hover_text("La dirección tiene parámetros que parecen secretos");

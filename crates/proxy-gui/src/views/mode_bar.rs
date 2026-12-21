@@ -4,7 +4,7 @@ use eframe::egui;
 use proxy_core::api::Command;
 use proxy_core::Mode;
 
-use crate::state::{AppState, Screen};
+use crate::state::{AppState, Navigation, Screen};
 use crate::theme;
 
 fn label(mode: Mode) -> &'static str {
@@ -20,6 +20,7 @@ fn label(mode: Mode) -> &'static str {
 /// user picks a mode.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Option<Command> {
     let mut command = None;
+    let mut go_to = None;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("HTTP cache proxy").size(16.0).strong());
         ui.add_space(14.0);
@@ -42,11 +43,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Option<Command> {
                     (Screen::Settings, "Configuración"),
                 ] {
                     if ui.selectable_label(state.screen == screen, name).clicked() {
-                        state.screen = screen;
+                        go_to = Some(screen);
                     }
                 }
             });
         });
     });
+    // Leaving a screen with unsaved changes asks first (FR-014); changing the
+    // screen sends no command.
+    if let Some(screen) = go_to {
+        state.navigate(Navigation::Screen(screen));
+    }
     command
 }

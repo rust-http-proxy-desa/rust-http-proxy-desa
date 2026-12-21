@@ -7,6 +7,7 @@ use proxy_core::api::Command;
 use proxy_core::{Core, CoreHandle, Mode, ProxyConfig};
 
 use crate::editor::EditorState;
+use crate::exchange_edit::{finish_resend, Drafts};
 use crate::state::{describe_start_error, AppState, Inspected, Screen};
 use crate::theme;
 use crate::views::sets::SetsPanel;
@@ -30,6 +31,7 @@ pub struct ProxyApp {
     sets_panel: SetsPanel,
     targets_panel: TargetsPanel,
     editor: EditorState,
+    drafts: Drafts,
     ca_panel: CaPanel,
 }
 
@@ -68,6 +70,7 @@ impl ProxyApp {
             sets_panel: SetsPanel::default(),
             targets_panel: TargetsPanel::default(),
             editor: EditorState::default(),
+            drafts: Drafts::default(),
             ca_panel: CaPanel::default(),
         };
         app.start(port);
@@ -116,6 +119,58 @@ impl ProxyApp {
         }
         self.send(follow_up);
         self.editor.sync(self.state.detail.as_ref());
+        self.sync_drafts();
+    }
+
+    /// Keeps the drafts in step with the entry that is open and tells the
+    /// state whether something would be lost by leaving (FR-014).
+    fn sync_drafts(&mut self) {
+        self.drafts.sync_with(self.state.inspected_id());
+        let events = self.state.take_draft_events();
+        let key = self.state.inspected_key().map(str::to_string);
+        let finished = self.drafts.apply_events(events, key.as_deref());
+        // The result of a resend opens, unless that would lose something.
+        let mut commands = Vec::new();
+        for id in finished {
+            commands.extend(finish_resend(&mut self.state, &mut self.drafts, id));
+        }
+        self.send(commands);
+        self.state.dirty = self.drafts.is_dirty() || self.editor.is_dirty();
+    }
+
+    /// The warning that appears when an action would lose unsaved changes.
+    fn show_unsaved_warning(&mut self, ui: &egui::Ui) -> Vec<Command> {
+        if self.state.pending.is_none() {
+            return Vec::new();
+        }
+        let id = ui.make_persistent_id("unsaved-changes");
+        let mut keep_editing = false;
+        let mut discard = false;
+        let modal = egui::Modal::new(id).show(ui.ctx(), |ui| {
+            ui.set_width(320.0);
+            ui.heading("Cambios sin guardar");
+            ui.add_space(6.0);
+            ui.label("Hay cambios sin guardar. Si sigues, se perderán.");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if theme::danger_button(ui, "Descartar y continuar").clicked() {
+                    discard = true;
+                }
+                if ui.button("Seguir editando").clicked() {
+                    keep_editing = true;
+                }
+            });
+        });
+        if discard {
+            self.drafts.clear();
+            self.editor.revert();
+            self.state.dirty = false;
+            return self.state.confirm_pending();
+        }
+        if keep_editing || modal.should_close() {
+            self.state.cancel_pending();
+        }
+        Vec::new()
     }
 
     /// Traffic and stored responses on the left, the selected response in the middle.
@@ -135,9 +190,13 @@ impl ProxyApp {
             });
         egui::CentralPanel::default().show(ui, |ui| {
             if matches!(self.state.inspected, Inspected::Nothing) {
-                commands.extend(responses::show_detail(ui, &self.state, &mut self.editor));
+                commands.extend(responses::show_detail(
+                    ui,
+                    &mut self.state,
+                    &mut self.editor,
+                ));
             } else {
-                commands.extend(exchange::show(ui, &mut self.state));
+                commands.extend(exchange::show(ui, &mut self.state, &mut self.drafts));
             }
         });
     }
@@ -178,7 +237,7 @@ impl ProxyApp {
                                     "Conjuntos",
                                     "Cada conjunto guarda sus propias respuestas y destinos.",
                                 );
-                                commands.extend(self.sets_panel.show(ui, &self.state));
+                                commands.extend(self.sets_panel.show(ui, &mut self.state));
                             });
                             theme::card(ui, |ui| {
                                 theme::card_title(
@@ -241,6 +300,7 @@ impl eframe::App for ProxyApp {
             Screen::Main => self.show_main(ui, &mut commands),
             Screen::Settings => self.show_settings(ui, &mut commands),
         }
+        commands.extend(self.show_unsaved_warning(ui));
         self.send(commands);
     }
 

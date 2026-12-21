@@ -16,6 +16,8 @@ use hyper::header::HeaderMap;
 use crate::api::Source;
 use crate::headers;
 use crate::mode::Mode;
+use crate::secrets;
+use crate::store::{RequestInfo, ResponseData, StoredResponse, SCHEMA_VERSION};
 
 /// Most exchanges kept; the oldest is dropped first.
 pub const RETAINED_EXCHANGES: usize = 1000;
@@ -25,8 +27,6 @@ pub const RETAINED_BYTES: usize = 64 * 1024 * 1024;
 pub const RETAINED_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Largest size a compressed body may reach once decompressed for display.
 pub const DECODED_BODY_BYTES: usize = 16 * 1024 * 1024;
-/// Most text of a body handed to the screen; a longer one is cut.
-pub const PREVIEW_BYTES: usize = 1024 * 1024;
 
 /// Value that replaces the one of a header that carries a secret.
 pub const REDACTED: &str = "[redacted]";
@@ -60,6 +60,47 @@ pub struct Exchange {
     /// The response as the proxy produced it, before the CORS headers it adds
     /// for local apps.
     pub response: Message,
+    /// Hex SHA-256 of the whole request body, before it was cut for the
+    /// inspector. It lets an edition be tied to this request.
+    pub request_sha256: String,
+    /// `false` only when the request came through a target marked "do not
+    /// verify the certificate"; `true` otherwise.
+    pub verify_tls: bool,
+    /// Whether the request was completed by a target.
+    pub via_target: bool,
+}
+
+/// The headers of a message split for editing: the ones a person can write
+/// and the names of those that cannot be part of an edition.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EditableHeaders {
+    /// Headers that can be edited, in their original order.
+    pub kept: Vec<(String, String)>,
+    /// Names (as they arrived) of the headers left out: the ones whose value
+    /// is a secret and the ones the proxy adds itself.
+    pub omitted: Vec<String>,
+}
+
+impl Exchange {
+    /// The edition of this request's response that has `response` in it, ready
+    /// to be saved. `None` when the exchange has no key (an answer the proxy
+    /// gave without processing the request). `recorded_at` and `edited_at`
+    /// stay empty: the core sets `edited_at` when it saves the edition.
+    pub fn to_stored(&self, response: ResponseData) -> Option<StoredResponse> {
+        Some(StoredResponse {
+            schema_version: SCHEMA_VERSION,
+            key: self.key.clone()?,
+            request: RequestInfo {
+                method: self.method.clone(),
+                url: self.url.clone(),
+                body_sha256: self.request_sha256.clone(),
+            },
+            response,
+            recorded_at: None,
+            edited_at: None,
+            url_warning: secrets::url_looks_secret(&self.url),
+        })
+    }
 }
 
 /// Why a body is not shown exactly as it travelled.
@@ -79,8 +120,6 @@ pub enum BodyNote {
     NotUtf8,
     /// Only `kept` of `total` bytes were retained.
     CutAtCapture { kept: usize, total: usize },
-    /// Only `shown` of `total` bytes of text are shown.
-    CutForDisplay { shown: usize, total: usize },
 }
 
 /// A body ready to be read on screen.
@@ -91,6 +130,9 @@ pub struct BodyView {
     /// Size in bytes once decompressed.
     pub size: usize,
     pub notes: Vec<BodyNote>,
+    /// `true` when the text is valid JSON treated as such: declared as JSON,
+    /// or an object or a list (FR-003).
+    pub json: bool,
 }
 
 /// Whether the header carries a secret and its value must not be kept.
@@ -152,6 +194,21 @@ impl Message {
             .map(|(_, value)| value.as_str())
     }
 
+    /// The headers a person can edit, and the names of the ones left out:
+    /// those with a secret value (their value was never kept) and those the
+    /// proxy adds when it serves a response.
+    pub fn editable_headers(&self) -> EditableHeaders {
+        let mut editable = EditableHeaders::default();
+        for (name, value) in &self.headers {
+            if headers::is_forbidden(name) || headers::is_internal(name) {
+                editable.omitted.push(name.clone());
+            } else {
+                editable.kept.push((name.clone(), value.clone()));
+            }
+        }
+        editable
+    }
+
     /// Whether the retained body is shorter than the original.
     pub fn is_cut(&self) -> bool {
         self.body.len() < self.body_len
@@ -177,6 +234,7 @@ impl Message {
                     text: None,
                     size: data.len(),
                     notes,
+                    json: false,
                 };
             };
             data = step.bytes;
@@ -211,17 +269,24 @@ impl Message {
                 }
             }
         };
+        let mut json = false;
         let text = text.map(|text| {
-            if self.looks_like_json(&text) {
-                pretty_json(&text).unwrap_or(text)
-            } else {
-                text
+            if !self.looks_like_json(&text) {
+                return text;
+            }
+            match crate::jsontext::pretty(&text) {
+                Some(pretty) => {
+                    json = true;
+                    pretty
+                }
+                None => text,
             }
         });
         BodyView {
-            text: text.map(|text| cut_for_display(text, &mut notes)),
+            text,
             size,
             notes,
+            json,
         }
     }
 
@@ -287,82 +352,6 @@ fn decode_step(encoding: &str, input: &[u8]) -> Option<Step> {
         "br" => Some(inflate(brotli_decompressor::Decompressor::new(input, 4096))),
         _ => None,
     }
-}
-
-/// Appends a newline and the indentation of `depth`.
-fn newline(out: &mut String, depth: usize) {
-    out.push('\n');
-    for _ in 0..depth {
-        out.push_str("  ");
-    }
-}
-
-/// Re-indents valid JSON without changing its content or the order of its
-/// keys; `None` if the text is not JSON.
-fn pretty_json(text: &str) -> Option<String> {
-    serde_json::from_str::<serde::de::IgnoredAny>(text).ok()?;
-    let mut out = String::with_capacity(text.len() + text.len() / 2);
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match c {
-            '"' => {
-                in_string = true;
-                out.push(c);
-            }
-            '{' | '[' => {
-                out.push(c);
-                while chars.next_if(|next| next.is_whitespace()).is_some() {}
-                let closer = if c == '{' { '}' } else { ']' };
-                if chars.next_if_eq(&closer).is_some() {
-                    out.push(closer);
-                } else {
-                    depth += 1;
-                    newline(&mut out, depth);
-                }
-            }
-            '}' | ']' => {
-                depth = depth.saturating_sub(1);
-                newline(&mut out, depth);
-                out.push(c);
-            }
-            ',' => {
-                out.push(c);
-                newline(&mut out, depth);
-            }
-            ':' => out.push_str(": "),
-            c if c.is_whitespace() => {}
-            c => out.push(c),
-        }
-    }
-    Some(out)
-}
-
-/// Cuts `text` at [`PREVIEW_BYTES`], on a character boundary.
-fn cut_for_display(mut text: String, notes: &mut Vec<BodyNote>) -> String {
-    if text.len() > PREVIEW_BYTES {
-        let total = text.len();
-        let mut end = PREVIEW_BYTES;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        notes.push(BodyNote::CutForDisplay { shown: end, total });
-    }
-    text
 }
 
 struct Inner {

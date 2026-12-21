@@ -3193,7 +3193,9 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "eframe",
+ "flate2",
  "proxy-core",
+ "serde_json",
  "tempfile",
  "time",
  "windows-sys 0.61.2",

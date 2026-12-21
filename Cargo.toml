@@ -10,3 +10,123 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The text layout of egui (shaping, glyph rasterisation, tessellation) is by
+# far the slowest part of showing a large coloured body: laying out 512 KiB of
+# coloured JSON takes ~410 ms unoptimised and ~48 ms with these crates at
+# opt-level 3 (specs/003-json-body-editor/research.md, D11). The project's own
+# code is NOT optimised, and `debug = false` above still applies. The first
+# build after this change takes several minutes, once.
+[profile.dev.package.egui]
+opt-level = 3
+
+[profile.dev.package.epaint]
+opt-level = 3
+
+[profile.dev.package.ecolor]
+opt-level = 3
+
+[profile.dev.package.emath]
+opt-level = 3
+
+[profile.dev.package.epaint_default_fonts]
+opt-level = 3
+
+[profile.dev.package.ahash]
+opt-level = 3
+
+[profile.dev.package.arrayvec]
+opt-level = 3
+
+[profile.dev.package.bytemuck]
+opt-level = 3
+
+[profile.dev.package.color]
+opt-level = 3
+
+[profile.dev.package.euclid]
+opt-level = 3
+
+[profile.dev.package.fearless_simd]
+opt-level = 3
+
+[profile.dev.package.foldhash]
+opt-level = 3
+
+[profile.dev.package.font-types]
+opt-level = 3
+
+[profile.dev.package.glifo]
+opt-level = 3
+
+[profile.dev.package.guillotiere]
+opt-level = 3
+
+[profile.dev.package.harfrust]
+opt-level = 3
+
+[profile.dev.package.hashbrown]
+opt-level = 3
+
+[profile.dev.package.itertools]
+opt-level = 3
+
+[profile.dev.package.kurbo]
+opt-level = 3
+
+[profile.dev.package.libm]
+opt-level = 3
+
+[profile.dev.package.linebender_resource_handle]
+opt-level = 3
+
+[profile.dev.package.lock_api]
+opt-level = 3
+
+[profile.dev.package.nohash-hasher]
+opt-level = 3
+
+[profile.dev.package.num-traits]
+opt-level = 3
+
+[profile.dev.package.parking_lot]
+opt-level = 3
+
+[profile.dev.package.parking_lot_core]
+opt-level = 3
+
+[profile.dev.package.peniko]
+opt-level = 3
+
+[profile.dev.package.polycool]
+opt-level = 3
+
+[profile.dev.package.read-fonts]
+opt-level = 3
+
+[profile.dev.package.skrifa]
+opt-level = 3
+
+[profile.dev.package.smallvec]
+opt-level = 3
+
+[profile.dev.package.unicode-general-category]
+opt-level = 3
+
+[profile.dev.package.unicode-properties]
+opt-level = 3
+
+[profile.dev.package.unicode-segmentation]
+opt-level = 3
+
+[profile.dev.package.vello_common]
+opt-level = 3
+
+[profile.dev.package.vello_cpu]
+opt-level = 3
+
+[profile.dev.package.zerocopy]
+opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3

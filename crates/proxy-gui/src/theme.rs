@@ -287,3 +287,56 @@ pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
     })
     .inner
 }
+
+/// Colours of the pieces of a JSON text. Every colour has a contrast of at
+/// least 4.5:1 over the field of its theme (WCAG AA, SC-007): the tests
+/// measure it, so a change here that makes text hard to read fails them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JsonPalette {
+    pub key: Color32,
+    pub string: Color32,
+    pub number: Color32,
+    pub boolean: Color32,
+    pub null: Color32,
+    pub punct: Color32,
+}
+
+impl JsonPalette {
+    /// The colour of a kind of piece; blanks and broken pieces have none and
+    /// are drawn with the colour of normal text.
+    pub fn color(&self, kind: proxy_core::jsontext::TokenKind) -> Option<Color32> {
+        use proxy_core::jsontext::TokenKind;
+        match kind {
+            TokenKind::Key => Some(self.key),
+            TokenKind::String => Some(self.string),
+            TokenKind::Number => Some(self.number),
+            TokenKind::Bool => Some(self.boolean),
+            TokenKind::Null => Some(self.null),
+            TokenKind::Punct => Some(self.punct),
+            TokenKind::Space | TokenKind::Invalid => None,
+        }
+    }
+}
+
+/// The JSON colours of the light or the dark theme.
+pub fn json_palette(dark: bool) -> JsonPalette {
+    if dark {
+        JsonPalette {
+            key: Color32::from_rgb(125, 180, 255),
+            string: Color32::from_rgb(110, 215, 160),
+            number: Color32::from_rgb(251, 191, 110),
+            boolean: Color32::from_rgb(196, 160, 255),
+            null: Color32::from_rgb(255, 140, 190),
+            punct: Color32::from_rgb(156, 163, 175),
+        }
+    } else {
+        JsonPalette {
+            key: Color32::from_rgb(3, 102, 214),
+            string: Color32::from_rgb(4, 120, 87),
+            number: Color32::from_rgb(180, 83, 9),
+            boolean: Color32::from_rgb(126, 34, 206),
+            null: Color32::from_rgb(190, 24, 93),
+            punct: Color32::from_rgb(75, 85, 99),
+        }
+    }
+}

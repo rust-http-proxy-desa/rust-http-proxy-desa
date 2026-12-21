@@ -1,13 +1,18 @@
-//! Editor of the selected response: status, headers and body.
+//! Editor of the selected stored response: status, headers and body.
+//!
+//! Nothing here scrolls on its own: the panel that holds it does (FR-001).
 
 use eframe::egui;
 use proxy_core::api::Command;
 
+use super::body;
+use crate::body_text::{editor_kind, BodyKind};
 use crate::editor::EditorState;
+use crate::exchange_edit::Preserved;
 use crate::state::AppState;
 
 /// Draws the editor; returns the commands triggered (save / discard).
-pub fn show(ui: &mut egui::Ui, state: &AppState, editor: &mut EditorState) -> Vec<Command> {
+pub fn show(ui: &mut egui::Ui, state: &mut AppState, editor: &mut EditorState) -> Vec<Command> {
     let mut commands = Vec::new();
     let has_edit = state.detail.as_ref().is_some_and(|d| d.edited.is_some());
 
@@ -16,27 +21,22 @@ pub fn show(ui: &mut egui::Ui, state: &AppState, editor: &mut EditorState) -> Ve
         ui.add(egui::TextEdit::singleline(&mut editor.status).desired_width(60.0));
     });
     ui.label("Cabeceras (una por línea, «nombre: valor»)");
-    ui.add(
-        egui::TextEdit::multiline(&mut editor.headers)
-            .code_editor()
-            .desired_width(f32::INFINITY)
-            .desired_rows(4),
-    );
+    body::show_editor(ui, "stored-headers", &mut editor.headers, BodyKind::Plain);
     ui.label("Cuerpo");
-    if editor.body_is_binary {
-        ui.weak("El cuerpo es binario: se conserva tal cual y no se puede editar aquí.");
+    if editor.body_editable() {
+        let kind = editor_kind(&editor.headers, &editor.body);
+        body::show_json_tools(ui, "stored-body", &mut editor.body, kind);
+        body::show_editor(ui, "stored-body", &mut editor.body, kind);
     } else {
-        egui::ScrollArea::vertical()
-            .id_salt("body")
-            .max_height(250.0)
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut editor.body)
-                        .code_editor()
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(12),
-                );
-            });
+        let why = if editor.body_is_binary {
+            Preserved::Binary
+        } else {
+            Preserved::TooLarge(editor.body.len())
+        };
+        ui.weak(why.describe());
+        if !editor.body.is_empty() {
+            body::show_viewer(ui, "stored-body-kept", &editor.body, BodyKind::Plain);
+        }
     }
     if let Some(error) = &editor.error {
         ui.colored_label(crate::theme::DANGER, error);
@@ -46,10 +46,7 @@ pub fn show(ui: &mut egui::Ui, state: &AppState, editor: &mut EditorState) -> Ve
             match editor.build() {
                 Ok(response) => {
                     editor.error = None;
-                    commands.push(Command::SaveOverride {
-                        key: response.key.clone(),
-                        response: Box::new(response),
-                    });
+                    commands.push(state.save_override(response));
                 }
                 Err(message) => editor.error = Some(message),
             }

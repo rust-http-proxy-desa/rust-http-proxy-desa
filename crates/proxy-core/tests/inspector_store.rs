@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 use proxy_core::api::Source;
-use proxy_core::inspector::{BodyNote, Exchange, Inspector, Message, PREVIEW_BYTES, REDACTED};
+use proxy_core::inspector::{BodyNote, Exchange, Inspector, Message, REDACTED};
 use proxy_core::Mode;
 
 fn exchange(id: u64, response_body: &'static str) -> Exchange {
@@ -17,6 +17,9 @@ fn exchange(id: u64, response_body: &'static str) -> Exchange {
         status: 200,
         request: Message::default(),
         response: Message::from_response(&[], &Bytes::from_static(response_body.as_bytes())),
+        request_sha256: String::new(),
+        verify_tls: true,
+        via_target: false,
     }
 }
 
@@ -88,6 +91,49 @@ fn text_that_only_looks_like_json_is_left_alone() {
 }
 
 #[test]
+fn the_view_says_when_the_text_is_valid_json_treated_as_such() {
+    let json = [("content-type", "application/json")];
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a [u8], bool);
+    let cases: [Case; 9] = [
+        (&json, br#"{"a":1}"#, true),
+        (&[], br#"{"a":1}"#, true),
+        (&[], b"[1,2]", true),
+        (&[("content-type", "text/plain")], br#"{"a":1}"#, true),
+        (&json, b"42", true),
+        (&json, br#"{"a":1,}"#, false),
+        (&[], b"hola", false),
+        (&[], b"<html></html>", false),
+        (&[], &[0x00, 0x01, 0x02], false),
+    ];
+    for (headers, body, expected) in cases {
+        let view = response(headers, body).view();
+        assert_eq!(
+            view.json,
+            expected,
+            "{:?} with {headers:?}",
+            String::from_utf8_lossy(body)
+        );
+    }
+    // A scalar is JSON only when the headers say so.
+    assert!(!response(&[], b"42").view().json);
+}
+
+#[test]
+fn the_text_of_a_json_is_what_the_formatter_gives_and_a_broken_one_is_kept() {
+    let original = br#"{"b":[2,3],"a":{"x":"1,2"}}"#;
+    let view = response(&[("content-type", "application/json")], original).view();
+    assert!(view.json);
+    assert_eq!(
+        view.text.as_deref(),
+        proxy_core::jsontext::pretty(std::str::from_utf8(original).unwrap()).as_deref()
+    );
+
+    let broken = response(&[("content-type", "application/json")], br#"{"a":1,}"#).view();
+    assert!(!broken.json);
+    assert_eq!(broken.text.as_deref(), Some(r#"{"a":1,}"#), "not repaired");
+}
+
+#[test]
 fn a_broken_compressed_body_shows_what_could_be_read() {
     // The start of a gzip stream, cut short.
     let message = response(
@@ -118,22 +164,16 @@ fn text_that_is_not_utf8_is_shown_with_a_note() {
 }
 
 #[test]
-fn a_long_text_is_cut_at_a_character_boundary_for_the_screen() {
-    // Two-byte characters, so the limit falls in the middle of one.
-    let body = "é".repeat(PREVIEW_BYTES / 2 + 10);
-    let message = response(&[], body.as_bytes());
-    let view = message.view();
-    let text = view.text.unwrap();
-    assert!(text.len() <= PREVIEW_BYTES);
-    assert!(text.len() >= PREVIEW_BYTES - 1);
-    assert_eq!(view.size, body.len());
-    assert_eq!(
-        view.notes,
-        vec![BodyNote::CutForDisplay {
-            shown: text.len(),
-            total: body.len()
-        }]
-    );
+fn a_long_text_is_delivered_whole() {
+    // Both are below the limit the inspector keeps, so nothing is cut: the
+    // interface decides how to show a long text, not the core (FR-002).
+    for body in ["é".repeat(1024 * 1024), "x".repeat(3 * 1024 * 1024)] {
+        let message = response(&[], body.as_bytes());
+        let view = message.view();
+        assert_eq!(view.text.as_deref(), Some(body.as_str()));
+        assert_eq!(view.size, body.len());
+        assert!(view.notes.is_empty(), "{:?}", view.notes);
+    }
 }
 
 #[test]

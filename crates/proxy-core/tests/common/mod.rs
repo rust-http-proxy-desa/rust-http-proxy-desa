@@ -13,7 +13,8 @@ use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
-use proxy_core::api::Event;
+use proxy_core::api::{Command, Event, TrafficEntry};
+use proxy_core::resend::{ResendError, ResendRequest};
 use proxy_core::{Core, CoreHandle, Mode, ProxyConfig};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -35,6 +36,8 @@ pub struct FakeUpstream {
     pub last_uri: Arc<Mutex<String>>,
     /// Method of the most recent request.
     pub last_method: Arc<Mutex<String>>,
+    /// Raw body of the most recent request.
+    pub last_body: Arc<Mutex<Vec<u8>>>,
     stop: Option<watch::Sender<bool>>,
     /// Whether the server speaks TLS.
     pub tls: bool,
@@ -66,6 +69,7 @@ struct Recorder {
     last_headers: Arc<Mutex<Vec<(String, String)>>>,
     last_uri: Arc<Mutex<String>>,
     last_method: Arc<Mutex<String>>,
+    last_body: Arc<Mutex<Vec<u8>>>,
 }
 
 async fn respond(
@@ -88,6 +92,7 @@ async fn respond(
     let query = request.uri().query().unwrap_or("").to_string();
     let method = request.method().to_string();
     let body = request.into_body().collect().await.unwrap().to_bytes();
+    *recorder.last_body.lock().unwrap() = body.to_vec();
 
     let builder = Response::builder().header("x-upstream", "yes");
     let response = match path.as_str() {
@@ -264,9 +269,19 @@ async fn spawn_with(tls: Option<tokio_rustls::TlsAcceptor>) -> FakeUpstream {
         last_headers: recorder.last_headers,
         last_uri: recorder.last_uri,
         last_method: recorder.last_method,
+        last_body: recorder.last_body,
         stop: Some(stop_tx),
         tls: false,
     }
+}
+
+/// What a resend produced: its traffic entry, the numbers and every event
+/// that arrived until the end (for the scans of secrets).
+pub struct Resent {
+    pub entry: TrafficEntry,
+    pub from: u64,
+    pub id: u64,
+    pub events: Vec<Event>,
 }
 
 /// A running core with temporary directories.
@@ -359,6 +374,64 @@ impl TestProxy {
             }
         }
         panic!("timed out waiting for an event");
+    }
+
+    /// Resends a request and waits for its result; the entry must arrive
+    /// before `Resent`. Fails the test if the resend is refused.
+    pub fn resend_and_collect(&self, request: ResendRequest) -> Resent {
+        self.handle
+            .send(Command::Resend(Box::new(request)))
+            .unwrap();
+        let mut events = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let Some(event) = self.handle.recv_timeout(Duration::from_millis(50)) else {
+                continue;
+            };
+            match event {
+                Event::ResendRejected { error } => panic!("the resend was refused: {error}"),
+                Event::Resent { from, id } => {
+                    let entry = events
+                        .iter()
+                        .find_map(|seen| match seen {
+                            Event::Traffic(entry) if entry.id == id => Some(entry.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("Resent {id} came before its entry: {events:?}"));
+                    events.push(Event::Resent { from, id });
+                    return Resent {
+                        entry,
+                        from,
+                        id,
+                        events,
+                    };
+                }
+                other => events.push(other),
+            }
+        }
+        panic!("timed out waiting for the resend to finish");
+    }
+
+    /// Resends a request that must be refused and returns why.
+    pub fn resend_rejected(&self, request: ResendRequest) -> ResendError {
+        self.handle
+            .send(Command::Resend(Box::new(request)))
+            .unwrap();
+        match self.wait_for(|e| matches!(e, Event::ResendRejected { .. })) {
+            Event::ResendRejected { error } => error,
+            _ => unreachable!("wait_for returned another event"),
+        }
+    }
+
+    /// What the inspector remembers of the traffic entry `id`.
+    pub fn exchange(&self, id: u64) -> Option<proxy_core::inspector::Exchange> {
+        self.handle
+            .send(proxy_core::api::Command::GetExchange(id))
+            .unwrap();
+        match self.wait_for(|e| matches!(e, Event::ExchangeDetail { id: got, .. } if *got == id)) {
+            Event::ExchangeDetail { exchange, .. } => exchange.map(|boxed| *boxed),
+            _ => unreachable!("wait_for returned another event"),
+        }
     }
 
     /// All files under `<data>/sets`, as text, for secret scans.

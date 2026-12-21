@@ -1,7 +1,10 @@
 //! State of the interface and the rules to update it from core events.
 
+use std::collections::HashMap;
+
 use proxy_core::api::{Command, Event, ResponseSummary, Source, TrafficEntry, WarningKind};
 use proxy_core::inspector::{BodyView, Exchange};
+use proxy_core::resend::{ResendError, ResendRequest};
 use proxy_core::store::StoredResponse;
 use proxy_core::targets::{Target, TargetError};
 use proxy_core::{Mode, StartError};
@@ -66,6 +69,36 @@ pub enum Inspected {
     Gone(u64),
 }
 
+/// Something the user does that would leave what they are editing. It waits
+/// in [`AppState::pending`] when there are unsaved changes (FR-014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Navigation {
+    /// Open a traffic entry in the inspector.
+    Inspect(u64),
+    /// Open a stored response.
+    Select(String),
+    /// Make another cache set the active one.
+    SelectSet(String),
+    /// Delete a cache set; it only asks when it is the active one.
+    DeleteSet(String),
+    /// Go to another screen.
+    Screen(Screen),
+}
+
+/// What happened to an edition the user asked to save; the app uses it to
+/// close or keep the draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftEvent {
+    /// The core stored the edition of this key.
+    EditSaved { key: String },
+    /// The core refused the edition of this key.
+    EditRejected { key: String, reason: String },
+    /// The core refused the resend that was waiting; `message` says why.
+    ResendRejected { message: String },
+    /// The resend that was waiting finished: its result is the entry `id`.
+    ResendDone { id: u64 },
+}
+
 /// Which screen is shown below the mode bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Screen {
@@ -101,6 +134,23 @@ pub struct AppState {
     /// How many target commands were refused; the form keeps what the user
     /// typed so it can be corrected.
     pub target_rejections: u64,
+    /// What is stored for the entry open in the inspector, once the core has
+    /// answered; it tells whether that request already has an edition.
+    pub inspected_detail: Option<Detail>,
+    /// Whether some draft or editor has changes that were not saved. The app
+    /// sets it every frame from its drafts.
+    pub dirty: bool,
+    /// An action that waits for the user to decide what happens to the
+    /// unsaved changes.
+    pub pending: Option<Navigation>,
+    /// The edition sent to the core, until the core confirms or refuses it.
+    awaiting_override: Option<StoredResponse>,
+    draft_events: Vec<DraftEvent>,
+    /// Entries made by a resend, by their number, with the entry they were
+    /// made from. It only lives while the session does.
+    pub resent: HashMap<u64, u64>,
+    /// The entry the resend that is in flight was made from.
+    pub pending_resend: Option<u64>,
 }
 
 /// Address the app must use to reach the proxy.
@@ -138,6 +188,33 @@ pub fn describe_target_error(error: &TargetError) -> String {
     }
 }
 
+/// Spanish, user-facing reason why a resend was refused.
+pub fn describe_resend_error(error: &ResendError) -> String {
+    match error {
+        ResendError::MethodInvalid => {
+            "El método no es válido (por ejemplo GET, POST, PUT o DELETE; CONNECT no se admite)"
+                .to_string()
+        }
+        ResendError::UrlInvalid => {
+            "La dirección no es válida; escribe algo como https://api.ejemplo.com/ruta".to_string()
+        }
+        ResendError::UrlNotHttp => "La dirección debe empezar por http:// o https://".to_string(),
+        ResendError::UrlNoHost => "Falta el servidor en la dirección".to_string(),
+        ResendError::UrlHasCredentials => {
+            "La dirección no puede incluir usuario ni contraseña".to_string()
+        }
+        ResendError::UrlHasFragment => {
+            "La dirección no puede incluir fragmento (#): ningún cliente lo envía".to_string()
+        }
+        ResendError::UrlPointsToProxy => {
+            "La dirección apunta al propio proxy; usa la del servidor real".to_string()
+        }
+        ResendError::HeaderInvalid(name) => {
+            format!("La cabecera «{name}» no es válida en HTTP")
+        }
+    }
+}
+
 /// Spanish, user-facing description of a start failure (FR-016).
 pub fn describe_start_error(error: &StartError) -> String {
     match error {
@@ -169,6 +246,13 @@ impl AppState {
             targets: Vec::new(),
             target_listings: 0,
             target_rejections: 0,
+            inspected_detail: None,
+            dirty: false,
+            pending: None,
+            awaiting_override: None,
+            draft_events: Vec::new(),
+            resent: HashMap::new(),
+            pending_resend: None,
         }
     }
 
@@ -194,6 +278,7 @@ impl AppState {
         self.selected = Some(key.to_string());
         self.detail = None;
         self.inspected = Inspected::Nothing;
+        self.inspected_detail = None;
         Command::GetResponse(key.to_string())
     }
 
@@ -203,7 +288,98 @@ impl AppState {
         self.selected = None;
         self.detail = None;
         self.inspected = Inspected::Loading(id);
+        self.inspected_detail = None;
         Command::GetExchange(id)
+    }
+
+    /// Key of the request of the entry open in the inspector, when it is
+    /// loaded and has one.
+    pub fn inspected_key(&self) -> Option<&str> {
+        match &self.inspected {
+            Inspected::Ready(view) => view.exchange.key.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The command that asks what is stored for the open entry, so the editor
+    /// knows whether it starts from an edition (FR-008).
+    pub fn request_edition(&self) -> Option<Command> {
+        self.inspected_key()
+            .map(|key| Command::GetResponse(key.to_string()))
+    }
+
+    /// Sends an edition to the core and remembers it until the core answers.
+    pub fn save_override(&mut self, response: StoredResponse) -> Command {
+        self.awaiting_override = Some(response.clone());
+        Command::SaveOverride {
+            key: response.key.clone(),
+            response: Box::new(response),
+        }
+    }
+
+    /// Sends an edited request again and remembers which entry it came from,
+    /// to know its result when it arrives.
+    pub fn resend(&mut self, request: ResendRequest) -> Command {
+        self.pending_resend = Some(request.from);
+        Command::Resend(Box::new(request))
+    }
+
+    /// What happened to the editions saved since the last call.
+    pub fn take_draft_events(&mut self) -> Vec<DraftEvent> {
+        std::mem::take(&mut self.draft_events)
+    }
+
+    /// Whether `navigation` would leave what is open now.
+    fn leaves(&self, navigation: &Navigation) -> bool {
+        match navigation {
+            Navigation::Inspect(id) => self.inspected_id() != Some(*id),
+            Navigation::Select(key) => {
+                self.selected.as_deref() != Some(key.as_str())
+                    || !matches!(self.inspected, Inspected::Nothing)
+            }
+            Navigation::SelectSet(name) => *name != self.active_set,
+            Navigation::DeleteSet(name) => *name == self.active_set,
+            Navigation::Screen(screen) => *screen != self.screen,
+        }
+    }
+
+    /// Does what the user asked, unless it would lose unsaved changes: then it
+    /// waits in [`AppState::pending`] and nothing happens yet (FR-014).
+    pub fn navigate(&mut self, navigation: Navigation) -> Vec<Command> {
+        if self.dirty && self.leaves(&navigation) {
+            self.pending = Some(navigation);
+            return Vec::new();
+        }
+        self.run(navigation)
+    }
+
+    /// The user chose to lose the changes: does the action that was waiting.
+    pub fn confirm_pending(&mut self) -> Vec<Command> {
+        let Some(navigation) = self.pending.take() else {
+            return Vec::new();
+        };
+        self.dirty = false;
+        self.run(navigation)
+    }
+
+    /// The user chose to keep editing: forgets the action that was waiting.
+    pub fn cancel_pending(&mut self) {
+        self.pending = None;
+    }
+
+    fn run(&mut self, navigation: Navigation) -> Vec<Command> {
+        // Going anywhere makes the result of a resend in flight nobody's business.
+        self.pending_resend = None;
+        match navigation {
+            Navigation::Inspect(id) => vec![self.inspect(id)],
+            Navigation::Select(key) => vec![self.select(&key)],
+            Navigation::SelectSet(name) => vec![Command::SelectSet(name)],
+            Navigation::DeleteSet(name) => vec![Command::DeleteSet(name)],
+            Navigation::Screen(screen) => {
+                self.screen = screen;
+                Vec::new()
+            }
+        }
     }
 
     /// Id of the traffic entry open in the inspector, if any.
@@ -266,6 +442,7 @@ impl AppState {
                 let mut follow_up = vec![Command::ListResponses];
                 if changed {
                     self.clear_selection();
+                    self.inspected_detail = None;
                     // The targets belong to the set: show none until the new ones arrive.
                     self.targets.clear();
                     follow_up.push(Command::ListTargets);
@@ -286,13 +463,18 @@ impl AppState {
                 recorded,
                 edited,
             } => {
-                if self.selected.as_deref() == Some(key.as_str()) {
-                    self.detail = Some(Detail {
-                        key,
-                        recorded: recorded.map(|b| *b),
-                        edited: edited.map(|b| *b),
-                    });
+                let detail = Detail {
+                    key,
+                    recorded: recorded.map(|b| *b),
+                    edited: edited.map(|b| *b),
+                };
+                if self.selected.as_deref() == Some(detail.key.as_str()) {
+                    self.detail = Some(detail.clone());
                 }
+                if self.inspected_key() == Some(detail.key.as_str()) {
+                    self.inspected_detail = Some(detail.clone());
+                }
+                self.confirm_saved(&detail);
                 Vec::new()
             }
             Event::ExchangeDetail { id, exchange } => {
@@ -305,8 +487,17 @@ impl AppState {
                 }
                 Vec::new()
             }
-            Event::OverrideRejected { reason, .. } => {
+            Event::OverrideRejected { key, reason } => {
                 self.push_message(Severity::Error, format!("Edición rechazada: {reason}"));
+                if self
+                    .awaiting_override
+                    .as_ref()
+                    .is_some_and(|sent| sent.key == key)
+                {
+                    self.awaiting_override = None;
+                    self.draft_events
+                        .push(DraftEvent::EditRejected { key, reason });
+                }
                 Vec::new()
             }
             Event::CaExported { path } => {
@@ -338,10 +529,49 @@ impl AppState {
                 self.apply_warning(kind, &message);
                 Vec::new()
             }
+            Event::Resent { from, id } => {
+                self.resent.insert(id, from);
+                if self.pending_resend == Some(from) {
+                    self.pending_resend = None;
+                    self.draft_events.push(DraftEvent::ResendDone { id });
+                }
+                Vec::new()
+            }
+            Event::ResendRejected { error } => {
+                let text = describe_resend_error(&error);
+                self.push_message(Severity::Error, format!("Reenvío rechazado: {text}"));
+                if self.pending_resend.take().is_some() {
+                    self.draft_events
+                        .push(DraftEvent::ResendRejected { message: text });
+                }
+                Vec::new()
+            }
             Event::Stopped => {
                 self.port = None;
                 Vec::new()
             }
+        }
+    }
+
+    /// Recognises the edition that was sent to the core when it comes back:
+    /// the same response under the same key (the core only adds `edited_at`).
+    fn confirm_saved(&mut self, detail: &Detail) {
+        let confirmed = self.awaiting_override.as_ref().is_some_and(|sent| {
+            sent.key == detail.key
+                && detail
+                    .edited
+                    .as_ref()
+                    .is_some_and(|stored| stored.response == sent.response)
+        });
+        if confirmed {
+            self.awaiting_override = None;
+            self.push_message(
+                Severity::Info,
+                format!("Edición guardada en el conjunto «{}»", self.active_set),
+            );
+            self.draft_events.push(DraftEvent::EditSaved {
+                key: detail.key.clone(),
+            });
         }
     }
 
@@ -359,7 +589,8 @@ impl AppState {
         let refresh = entry.source == Source::Network && entry.mode == Mode::Record;
         self.traffic.push(entry);
         if self.traffic.len() > MAX_TRAFFIC {
-            self.traffic.remove(0);
+            let gone = self.traffic.remove(0);
+            self.resent.remove(&gone.id);
         }
         if refresh {
             vec![Command::ListResponses]

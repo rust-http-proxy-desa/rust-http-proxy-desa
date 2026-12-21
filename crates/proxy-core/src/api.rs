@@ -6,6 +6,7 @@ use std::sync::{mpsc, Arc};
 
 use crate::inspector::Exchange;
 use crate::mode::Mode;
+use crate::resend::{ResendError, ResendRequest};
 use crate::store::StoredResponse;
 use crate::targets::{Target, TargetError};
 
@@ -93,6 +94,10 @@ pub enum Command {
     },
     /// Removes the target with this prefix from the active set.
     DeleteTarget(String),
+    /// Sends an edited copy of a request through the proxy, like the app would
+    /// (the active mode decides what happens). The answer is a new traffic
+    /// entry followed by [`Event::Resent`], or [`Event::ResendRejected`].
+    Resend(Box<ResendRequest>),
     Shutdown,
 }
 
@@ -156,6 +161,16 @@ pub enum Event {
     Warning {
         kind: WarningKind,
         message: String,
+    },
+    /// A resend was sent and its result is the traffic entry `id` (already
+    /// emitted as [`Event::Traffic`]).
+    Resent {
+        from: u64,
+        id: u64,
+    },
+    /// A resend was refused before sending anything: no entry was made.
+    ResendRejected {
+        error: ResendError,
     },
     Stopped,
 }

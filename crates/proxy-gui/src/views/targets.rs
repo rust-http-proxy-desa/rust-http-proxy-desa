@@ -49,10 +49,29 @@ impl TargetsPanel {
         let unverified = state.unverified_targets();
         for target in &state.targets {
             theme::row(ui, |ui| {
-                // `horizontal` keeps the row as tall as its content; a bare
-                // `with_layout` would take all the height left in the page.
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // The buttons are laid out first and keep their place; the
+                // address gets what is left and wraps, so a long one never
+                // runs under them. `Sides` also keeps the row as tall as its
+                // content (a bare `with_layout` would take all the height left
+                // in the page).
+                egui::Sides::new().shrink_left().wrap().show(
+                    ui,
+                    |ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal_top(|ui| {
+                                theme::chip(ui, &target.prefix);
+                                ui.label(egui::RichText::new("→").weak());
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&target.address).strong())
+                                        .wrap(),
+                                );
+                            });
+                            if unverified.iter().any(|u| u.prefix == target.prefix) {
+                                theme::badge(ui, "⚠ sin verificar certificado", theme::DANGER);
+                            }
+                        });
+                    },
+                    |ui| {
                         if ui.button("Borrar").clicked() {
                             if self.form.editing.as_deref() == Some(target.prefix.as_str()) {
                                 self.form.clear();
@@ -63,16 +82,8 @@ impl TargetsPanel {
                             self.form.load(target);
                             self.pending = None;
                         }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            theme::chip(ui, &target.prefix);
-                            ui.label(egui::RichText::new("→").weak());
-                            ui.label(egui::RichText::new(&target.address).strong());
-                            if unverified.iter().any(|u| u.prefix == target.prefix) {
-                                theme::badge(ui, "⚠ sin verificar certificado", theme::DANGER);
-                            }
-                        });
-                    });
-                });
+                    },
+                );
             });
         }
         ui.add_space(8.0);

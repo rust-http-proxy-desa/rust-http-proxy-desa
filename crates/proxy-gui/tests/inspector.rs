@@ -6,6 +6,7 @@ use eframe::egui;
 use proxy_core::api::{Command, Event, ResponseSummary, Source, TrafficEntry};
 use proxy_core::inspector::{BodyNote, Exchange, Message, REDACTED};
 use proxy_core::Mode;
+use proxy_gui::exchange_edit::Drafts;
 use proxy_gui::state::{AppState, Inspected};
 use proxy_gui::views::{exchange, traffic};
 
@@ -38,6 +39,9 @@ fn exchange_of(id: u64, body: &str) -> Exchange {
             &[("content-type".to_string(), "application/json".to_string())],
             &Bytes::from(body.to_string()),
         ),
+        request_sha256: String::new(),
+        verify_tls: true,
+        via_target: false,
     }
 }
 
@@ -167,10 +171,6 @@ fn every_note_about_a_body_has_a_spanish_text() {
             kept: 1024,
             total: 2048,
         },
-        BodyNote::CutForDisplay {
-            shown: 1024,
-            total: 4096,
-        },
     ];
     for note in &notes {
         assert!(
@@ -265,9 +265,10 @@ fn draw_detail(state: &mut AppState) -> Vec<Command> {
         ..Default::default()
     };
     let mut commands = Vec::new();
+    let mut drafts = Drafts::default();
     for _ in 0..2 {
         let mut output = ctx.run_ui(input.clone(), |ui| {
-            commands.extend(exchange::show(ui, state));
+            commands.extend(exchange::show(ui, state, &mut drafts));
         });
         output.textures_delta.clear();
     }
@@ -299,4 +300,21 @@ fn the_detail_panel_draws_in_every_state_without_triggering_anything() {
         exchange: None,
     });
     assert!(draw_detail(&mut state).is_empty(), "gone");
+}
+
+#[test]
+fn long_bodies_are_drawn_whole_without_a_box_of_their_own() {
+    let lines: String = (0..5000).map(|n| format!("line {n}\n")).collect();
+    let huge: String = (0..400_000).map(|n| format!("line {n}\n")).collect();
+    for (id, body) in [(11, lines), (12, huge)] {
+        let mut state = AppState::new(Mode::Passthrough);
+        state.inspect(id);
+        let mut exchange = exchange_of(id, "");
+        exchange.response = Message::from_response(&[], &Bytes::from(body));
+        state.apply(Event::ExchangeDetail {
+            id,
+            exchange: Some(Box::new(exchange)),
+        });
+        assert!(draw_detail(&mut state).is_empty());
+    }
 }

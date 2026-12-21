@@ -11,6 +11,10 @@ const FORBIDDEN: [&str; 5] = [
     "proxy-authorization",
 ];
 
+/// Header the proxy adds to the responses it serves; it is never part of an
+/// edited response.
+const INTERNAL: [&str; 1] = ["x-proxy-cache"];
+
 /// Hop-by-hop headers plus `content-length`, which is recomputed on every
 /// response so that edited bodies stay consistent.
 const NOT_STORED: [&str; 10] = [
@@ -29,6 +33,24 @@ const NOT_STORED: [&str; 10] = [
 /// Whether the header carries a session secret and must never be cached.
 pub fn is_forbidden(name: &str) -> bool {
     FORBIDDEN.iter().any(|f| f.eq_ignore_ascii_case(name))
+}
+
+/// Whether the header is added by the proxy when it serves a response, so it
+/// must never be stored in an edition.
+pub fn is_internal(name: &str) -> bool {
+    INTERNAL.iter().any(|h| h.eq_ignore_ascii_case(name))
+}
+
+/// Drops the `Content-Encoding` header, for a body that is sent or stored
+/// uncompressed. Everything else keeps its order.
+pub fn without_encoding<I>(headers: I) -> Vec<(String, String)>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    headers
+        .into_iter()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("content-encoding"))
+        .collect()
 }
 
 /// Whether the header must not be forwarded from a client to the upstream

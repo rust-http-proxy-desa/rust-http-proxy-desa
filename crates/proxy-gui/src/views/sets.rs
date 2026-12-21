@@ -3,7 +3,7 @@
 use eframe::egui;
 use proxy_core::api::Command;
 
-use crate::state::AppState;
+use crate::state::{AppState, Navigation};
 use crate::theme;
 
 /// Local, per-frame state of the panel (text fields and pending confirmation).
@@ -16,8 +16,10 @@ pub struct SetsPanel {
 
 impl SetsPanel {
     /// Draws the panel; returns the commands triggered.
-    pub fn show(&mut self, ui: &mut egui::Ui, state: &AppState) -> Vec<Command> {
+    pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
         let mut commands = Vec::new();
+        // Actions that may lose unsaved changes go through the state at the end.
+        let mut guarded = Vec::new();
         for name in &state.sets {
             let active = *name == state.active_set;
             theme::row(ui, |ui| {
@@ -28,7 +30,7 @@ impl SetsPanel {
                         if active {
                             theme::badge(ui, "Activo", theme::SUCCESS);
                         } else if ui.button("Usar").clicked() {
-                            commands.push(Command::SelectSet(name.clone()));
+                            guarded.push(Navigation::SelectSet(name.clone()));
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.label(egui::RichText::new(name).strong());
@@ -79,7 +81,7 @@ impl SetsPanel {
                 );
                 ui.horizontal(|ui| {
                     if theme::danger_button(ui, "Sí, borrar").clicked() {
-                        commands.push(Command::DeleteSet(name));
+                        guarded.push(Navigation::DeleteSet(name));
                         self.confirm_delete = None;
                     }
                     if ui.button("Cancelar").clicked() {
@@ -87,6 +89,9 @@ impl SetsPanel {
                     }
                 });
             }
+        }
+        for navigation in guarded {
+            commands.extend(state.navigate(navigation));
         }
         commands
     }

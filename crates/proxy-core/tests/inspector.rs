@@ -334,3 +334,149 @@ async fn a_binary_body_has_no_text() {
     assert_eq!(view.size, 4);
     assert_eq!(view.notes, vec![BodyNote::Binary]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_exchange_remembers_what_a_resend_needs() {
+    use proxy_core::key::{sha256_hex, RequestKey};
+
+    let upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Passthrough);
+    let body = r#"{"qty":1}"#;
+
+    proxy
+        .client()
+        .post(upstream.url("/items"))
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    let entry = next_entry(&proxy);
+    let exchange = exchange_of(&proxy, entry.id).unwrap();
+    assert_eq!(exchange.request_sha256, sha256_hex(body.as_bytes()));
+    assert!(exchange.verify_tls, "verification is on by default");
+    assert!(!exchange.via_target, "the classic use has no target");
+    assert_eq!(
+        exchange.key.as_deref(),
+        Some(RequestKey::compute("POST", &upstream.url("/items"), body.as_bytes()).as_str()),
+        "the key of the cache did not change"
+    );
+
+    proxy
+        .client()
+        .get(upstream.url("/json"))
+        .send()
+        .await
+        .unwrap();
+    let entry = next_entry(&proxy);
+    let empty = exchange_of(&proxy, entry.id).unwrap();
+    assert_eq!(
+        empty.request_sha256,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hash_of_a_cut_request_body_is_the_one_of_the_whole_body() {
+    use proxy_core::key::sha256_hex;
+
+    let upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Passthrough);
+    let body = vec![b'y'; RETAINED_BODY_BYTES + 1024];
+
+    proxy
+        .client()
+        .post(upstream.url("/echo"))
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    let entry = next_entry(&proxy);
+    let exchange = exchange_of(&proxy, entry.id).unwrap();
+    assert!(exchange.request.is_cut());
+    assert_eq!(exchange.request_sha256, sha256_hex(&body));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_target_marks_the_exchange_and_keeps_its_certificate_setting() {
+    use common::spawn_tls_upstream;
+
+    // An address of a plain server: through a target, verification stays on.
+    let upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Passthrough);
+    root_target(&proxy, &upstream);
+    proxy
+        .plain_client()
+        .get(format!("{}/json", proxy.base_url()))
+        .send()
+        .await
+        .unwrap();
+    let entry = next_entry(&proxy);
+    let exchange = exchange_of(&proxy, entry.id).unwrap();
+    assert!(exchange.via_target);
+    assert!(exchange.verify_tls);
+
+    // A target that does not verify the certificate says so in the exchange.
+    let (tls, _ca) = spawn_tls_upstream().await;
+    proxy.write_targets(
+        "default",
+        &serde_json::json!({
+            "schema_version": 1,
+            "targets": [{
+                "prefix": "/",
+                "address": format!("https://{}", tls.addr),
+                "verify_tls": false
+            }]
+        })
+        .to_string(),
+    );
+    let response = proxy
+        .plain_client()
+        .get(format!("{}/json", proxy.base_url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let entry = next_entry(&proxy);
+    let exchange = exchange_of(&proxy, entry.id).unwrap();
+    assert!(exchange.via_target);
+    assert!(!exchange.verify_tls);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_of_the_proxy_without_a_target_has_the_neutral_values() {
+    let proxy = TestProxy::start(Mode::Record);
+    proxy
+        .plain_client()
+        .get(format!("{}/nowhere", proxy.base_url()))
+        .send()
+        .await
+        .unwrap();
+    let entry = next_entry(&proxy);
+    let exchange = exchange_of(&proxy, entry.id).unwrap();
+    assert_eq!(exchange.key, None);
+    assert_eq!(
+        exchange.request_sha256,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert!(exchange.verify_tls);
+    assert!(exchange.via_target);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_text_body_reaches_the_screen_whole() {
+    let upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Passthrough);
+    root_target(&proxy, &upstream);
+    let size = 3 * 1024 * 1024;
+
+    proxy
+        .plain_client()
+        .get(format!("{}/big?n={size}", proxy.base_url()))
+        .send()
+        .await
+        .unwrap();
+    let entry = next_entry(&proxy);
+    let view = exchange_of(&proxy, entry.id).unwrap().response.view();
+    assert_eq!(view.text.map(|t| t.len()), Some(size));
+    assert!(view.notes.is_empty(), "{:?}", view.notes);
+}

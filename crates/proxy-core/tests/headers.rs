@@ -1,5 +1,7 @@
 use hyper::header::{HeaderMap, HeaderValue};
-use proxy_core::headers::{filter_response_headers, is_forbidden, request_has_credentials};
+use proxy_core::headers::{
+    filter_response_headers, is_forbidden, is_internal, request_has_credentials, without_encoding,
+};
 
 fn pairs(names: &[&str]) -> Vec<(String, String)> {
     names
@@ -58,4 +60,32 @@ fn request_credentials_are_detected() {
     let mut cookies = HeaderMap::new();
     cookies.insert("cookie", HeaderValue::from_static("a=b"));
     assert!(request_has_credentials(&cookies));
+}
+
+#[test]
+fn the_cache_marker_is_internal_to_the_proxy() {
+    assert!(is_internal("X-Proxy-Cache"));
+    assert!(is_internal("x-proxy-cache"));
+    assert!(!is_internal("x-proxy-cache-extra"));
+    assert!(!is_internal("etag"));
+}
+
+#[test]
+fn without_encoding_drops_only_the_content_encoding() {
+    let input = vec![
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Content-ENCODING".to_string(), "gzip".to_string()),
+        ("Content-Length".to_string(), "10".to_string()),
+        ("content-encoding".to_string(), "br".to_string()),
+        ("ETag".to_string(), "\"x\"".to_string()),
+    ];
+    assert_eq!(
+        without_encoding(input),
+        vec![
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Content-Length".to_string(), "10".to_string()),
+            ("ETag".to_string(), "\"x\"".to_string()),
+        ]
+    );
+    assert!(without_encoding(Vec::<(String, String)>::new()).is_empty());
 }

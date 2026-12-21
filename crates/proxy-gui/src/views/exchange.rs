@@ -4,13 +4,16 @@
 use eframe::egui;
 use proxy_core::api::Command;
 use proxy_core::inspector::{BodyNote, BodyView, Message, REDACTED};
+use proxy_core::resend::ResendRequest;
+use proxy_core::store::StoredResponse;
 
+use super::body;
 use super::{source_color, source_label};
-use crate::state::{AppState, ExchangeView, Inspected};
+pub use crate::body_text::size_text;
+use crate::body_text::{editor_kind, BodyKind};
+use crate::exchange_edit::{request_blocked, response_blocked, BodyEdit, Drafts};
+use crate::state::{AppState, ExchangeView, Inspected, Navigation};
 use crate::theme;
-
-/// Height after which a body scrolls.
-const BODY_MAX_HEIGHT: f32 = 380.0;
 
 /// Spanish text for the reason a body is not shown as it travelled.
 pub fn describe_note(note: &BodyNote) -> String {
@@ -36,24 +39,6 @@ pub fn describe_note(note: &BodyNote) -> String {
             size_text(*kept),
             size_text(*total)
         ),
-        BodyNote::CutForDisplay { shown, total } => format!(
-            "Solo se muestran los primeros {} de {}.",
-            size_text(*shown),
-            size_text(*total)
-        ),
-    }
-}
-
-/// A size in bytes as a short text: `512 B`, `3.4 KB`, `1.2 MB`.
-pub fn size_text(bytes: usize) -> String {
-    const KB: f64 = 1024.0;
-    let value = bytes as f64;
-    if value < KB {
-        format!("{bytes} B")
-    } else if value < KB * KB {
-        format!("{:.1} KB", value / KB)
-    } else {
-        format!("{:.1} MB", value / (KB * KB))
     }
 }
 
@@ -73,9 +58,31 @@ pub fn headers_text(headers: &[(String, String)]) -> String {
         .join("\n")
 }
 
+/// What the user asked for while the inspector was drawn. The state is borrowed
+/// while drawing, so it is applied afterwards.
+#[derive(Default)]
+struct Actions {
+    /// Key of the stored response to open.
+    open_stored: Option<String>,
+    /// Start editing the response.
+    edit_response: bool,
+    /// An edition ready to be saved.
+    save: Option<StoredResponse>,
+    /// Key whose edition was discarded.
+    discard: Option<String>,
+    /// Close the draft of the response.
+    close_response: bool,
+    /// Start editing the request to send it again.
+    edit_request: bool,
+    /// A request ready to be sent again.
+    resend: Option<ResendRequest>,
+    /// Close the draft of the request.
+    close_request: bool,
+}
+
 /// Draws the inspector; returns the commands triggered.
-pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
-    let mut open_stored = None;
+pub fn show(ui: &mut egui::Ui, state: &mut AppState, drafts: &mut Drafts) -> Vec<Command> {
+    let mut actions = Actions::default();
     match &state.inspected {
         Inspected::Nothing => {}
         Inspected::Loading(_) => {
@@ -99,23 +106,93 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                 .key
                 .as_deref()
                 .filter(|key| state.responses.iter().any(|response| response.key == *key));
+            let edition = state
+                .inspected_detail
+                .as_ref()
+                .and_then(|detail| detail.edited.as_ref());
             egui::ScrollArea::vertical()
                 .id_salt("exchange")
                 .auto_shrink([false, false])
-                .show(ui, |ui| open_stored = show_ready(ui, view, stored));
+                .show(ui, |ui| {
+                    let mut context = Context {
+                        view,
+                        stored,
+                        edition,
+                        resent: state.resent.contains_key(&view.exchange.id),
+                        resending: state.pending_resend.is_some(),
+                        drafts: &mut *drafts,
+                        actions: &mut actions,
+                    };
+                    show_ready(ui, &mut context);
+                });
         }
     }
-    open_stored
-        .map(|key| state.select(&key))
-        .into_iter()
-        .collect()
+    apply(state, drafts, actions)
 }
 
-/// Draws a loaded exchange. Returns the key of the stored response the user
-/// asked to open, if any.
-fn show_ready(ui: &mut egui::Ui, view: &ExchangeView, stored: Option<&str>) -> Option<String> {
+/// Carries out what the user asked for and returns the commands to send.
+fn apply(state: &mut AppState, drafts: &mut Drafts, actions: Actions) -> Vec<Command> {
+    let mut commands = Vec::new();
+    if actions.close_response {
+        drafts.response = None;
+    }
+    if actions.edit_response {
+        if let Inspected::Ready(view) = &state.inspected {
+            let edition = state
+                .inspected_detail
+                .as_ref()
+                .and_then(|detail| detail.edited.as_ref());
+            if drafts.open_response(view, edition).is_ok() {
+                commands.extend(state.request_edition());
+            }
+        }
+    }
+    if actions.close_request {
+        drafts.request = None;
+        // Nobody waits for a result any more: it will only be marked.
+        state.pending_resend = None;
+    }
+    if actions.edit_request {
+        if let Inspected::Ready(view) = &state.inspected {
+            // A request that cannot be resent never shows the button.
+            let _ = drafts.open_request(view);
+        }
+    }
+    if let Some(request) = actions.resend {
+        commands.push(state.resend(request));
+    }
+    if let Some(edition) = actions.save {
+        commands.push(state.save_override(edition));
+    }
+    if let Some(key) = actions.discard {
+        commands.push(Command::DiscardOverride(key));
+        drafts.response = None;
+    }
+    if let Some(key) = actions.open_stored {
+        commands.extend(state.navigate(Navigation::Select(key)));
+    }
+    commands
+}
+
+/// Everything drawing a loaded exchange needs.
+struct Context<'a> {
+    view: &'a ExchangeView,
+    /// Key of the stored response that has this request, if it is listed.
+    stored: Option<&'a str>,
+    /// The edition saved for this request, if the core already said so.
+    edition: Option<&'a StoredResponse>,
+    /// This entry is the result of a resend.
+    resent: bool,
+    /// A resend is waiting for its result.
+    resending: bool,
+    drafts: &'a mut Drafts,
+    actions: &'a mut Actions,
+}
+
+/// Draws a loaded exchange.
+fn show_ready(ui: &mut egui::Ui, context: &mut Context<'_>) {
+    let view = context.view;
     let exchange = &view.exchange;
-    let mut open = None;
     ui.horizontal_wrapped(|ui| {
         theme::chip(ui, &exchange.method);
         theme::badge(
@@ -128,28 +205,258 @@ fn show_ready(ui: &mut egui::Ui, view: &ExchangeView, stored: Option<&str>) -> O
             source_label(exchange.source),
             source_color(exchange.source),
         );
+        if context.resent {
+            theme::badge(ui, "reenviada", theme::ACCENT);
+        }
     });
     ui.add(egui::Label::new(egui::RichText::new(&exchange.url).strong()).wrap());
     ui.label(egui::RichText::new(&exchange.at).small().weak());
-    if let Some(key) = stored {
+    if let Some(key) = context.stored {
         if ui.button("Abrir en respuestas guardadas").clicked() {
-            open = Some(key.to_string());
+            context.actions.open_stored = Some(key.to_string());
         }
     }
     ui.add_space(4.0);
-    egui::CollapsingHeader::new(egui::RichText::new("Respuesta").strong())
-        .id_salt("exchange-response")
-        .default_open(true)
-        .show(ui, |ui| {
-            show_message(ui, "response", &exchange.response, &view.response_body);
+    show_response_side(ui, context);
+    show_request_side(ui, context);
+}
+
+/// The «Petición» side: the request, or the form to edit it and send it again.
+fn show_request_side(ui: &mut egui::Ui, context: &mut Context<'_>) {
+    let view = context.view;
+    let blocked = request_blocked(view);
+    let editing =
+        context.drafts.exchange == Some(view.exchange.id) && context.drafts.request.is_some();
+    let id = ui.make_persistent_id("exchange-request");
+    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
+        .show_header(ui, |ui| {
+            ui.label(egui::RichText::new("Petición").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !editing {
+                    let button =
+                        ui.add_enabled(blocked.is_none(), egui::Button::new("Editar y reenviar"));
+                    if button.clicked() {
+                        context.actions.edit_request = true;
+                    }
+                }
+            });
+        })
+        .body(|ui| {
+            if editing {
+                show_request_form(ui, context);
+                return;
+            }
+            if let Some(blocked) = &blocked {
+                ui.label(
+                    egui::RichText::new(blocked.describe())
+                        .small()
+                        .color(theme::WARNING),
+                );
+            }
+            show_message(ui, "request", &view.exchange.request, &view.request_body);
         });
-    egui::CollapsingHeader::new(egui::RichText::new("Petición").strong())
-        .id_salt("exchange-request")
-        .default_open(true)
-        .show(ui, |ui| {
-            show_message(ui, "request", &exchange.request, &view.request_body);
+}
+
+/// The form to edit the request and send it again (FR-019 to FR-024).
+fn show_request_form(ui: &mut egui::Ui, context: &mut Context<'_>) {
+    let view = context.view;
+    let resending = context.resending;
+    let Some(draft) = context.drafts.request.as_mut() else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label("Método:");
+        ui.add(theme::field(&mut draft.method).desired_width(80.0));
+        ui.label("Dirección:");
+        ui.add(theme::field(&mut draft.url).desired_width(f32::INFINITY));
+    });
+    theme::caption(ui, "Cabeceras (una por línea, «nombre: valor»)");
+    body::show_editor(
+        ui,
+        "request-draft-headers",
+        &mut draft.headers,
+        BodyKind::Plain,
+    );
+    if let Some(notice) = draft.omitted_notice() {
+        ui.label(egui::RichText::new(notice).small().weak());
+    }
+    ui.add_space(4.0);
+    theme::caption(ui, "Cuerpo");
+    match draft.body_edit {
+        BodyEdit::Editable => {
+            let kind = editor_kind(&draft.headers, &draft.body);
+            body::show_json_tools(ui, "request-draft-body", &mut draft.body, kind);
+            body::show_editor(ui, "request-draft-body", &mut draft.body, kind);
+        }
+        BodyEdit::Preserved(why) => {
+            ui.label(
+                egui::RichText::new(why.describe())
+                    .small()
+                    .color(theme::WARNING),
+            );
+            if !draft.body.is_empty() {
+                body::show_viewer(ui, "request-draft-kept", &draft.body, BodyKind::Plain);
+            }
+        }
+    }
+    if let Some(error) = &draft.error {
+        ui.colored_label(theme::DANGER, error);
+    }
+    ui.add_space(4.0);
+    if draft.confirm_cancel {
+        ui.colored_label(
+            theme::WARNING,
+            "Hay cambios sin guardar. Si sigues, se perderán.",
+        );
+        ui.horizontal(|ui| {
+            if theme::danger_button(ui, "Descartar y continuar").clicked() {
+                context.actions.close_request = true;
+            }
+            if ui.button("Seguir editando").clicked() {
+                draft.confirm_cancel = false;
+            }
         });
-    open
+        return;
+    }
+    ui.horizontal(|ui| {
+        if resending {
+            ui.add_enabled(false, egui::Button::new("Reenviando…"));
+        } else if theme::primary_button(ui, "Reenviar", true).clicked() {
+            match draft.build(view.exchange.id) {
+                Ok(request) => {
+                    draft.error = None;
+                    context.actions.resend = Some(request);
+                }
+                Err(message) => draft.error = Some(message),
+            }
+        }
+        if ui.button("Cancelar").clicked() && draft.request_cancel() {
+            context.actions.close_request = true;
+        }
+    });
+}
+
+/// The «Respuesta» side: the response, or the form to edit it.
+fn show_response_side(ui: &mut egui::Ui, context: &mut Context<'_>) {
+    let view = context.view;
+    let blocked = response_blocked(view);
+    let editing =
+        context.drafts.exchange == Some(view.exchange.id) && context.drafts.response.is_some();
+    let id = ui.make_persistent_id("exchange-response");
+    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
+        .show_header(ui, |ui| {
+            ui.label(egui::RichText::new("Respuesta").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !editing {
+                    let button =
+                        ui.add_enabled(blocked.is_none(), egui::Button::new("Editar respuesta"));
+                    if button.clicked() {
+                        context.actions.edit_response = true;
+                    }
+                }
+            });
+        })
+        .body(|ui| {
+            if editing {
+                show_response_form(ui, context);
+                return;
+            }
+            if let Some(blocked) = &blocked {
+                ui.label(
+                    egui::RichText::new(blocked.describe())
+                        .small()
+                        .color(theme::WARNING),
+                );
+            }
+            show_message(ui, "response", &view.exchange.response, &view.response_body);
+        });
+}
+
+/// The form to edit the response (FR-007 to FR-013).
+fn show_response_form(ui: &mut egui::Ui, context: &mut Context<'_>) {
+    let view = context.view;
+    let edition = context.edition;
+    let Some(draft) = context.drafts.response.as_mut() else {
+        return;
+    };
+    // The edition may arrive after the form was opened.
+    if let Some(edition) = edition {
+        draft.adopt_edition(view, edition);
+    }
+    if let Some(notice) = &draft.edition_notice {
+        ui.label(egui::RichText::new(notice).small().color(theme::WARNING));
+    }
+    ui.horizontal(|ui| {
+        ui.label("Estado HTTP:");
+        ui.add(theme::field(&mut draft.status).desired_width(70.0));
+    });
+    theme::caption(ui, "Cabeceras (una por línea, «nombre: valor»)");
+    body::show_editor(
+        ui,
+        "response-draft-headers",
+        &mut draft.headers,
+        BodyKind::Plain,
+    );
+    if let Some(notice) = draft.omitted_notice() {
+        ui.label(egui::RichText::new(notice).small().weak());
+    }
+    ui.add_space(4.0);
+    theme::caption(ui, "Cuerpo");
+    match draft.body_edit {
+        BodyEdit::Editable => {
+            let kind = editor_kind(&draft.headers, &draft.body);
+            body::show_json_tools(ui, "response-draft-body", &mut draft.body, kind);
+            body::show_editor(ui, "response-draft-body", &mut draft.body, kind);
+        }
+        BodyEdit::Preserved(why) => {
+            ui.label(
+                egui::RichText::new(why.describe())
+                    .small()
+                    .color(theme::WARNING),
+            );
+            if !draft.body.is_empty() {
+                body::show_viewer(ui, "response-draft-kept", &draft.body, BodyKind::Plain);
+            }
+        }
+    }
+    if let Some(error) = &draft.error {
+        ui.colored_label(theme::DANGER, error);
+    }
+    ui.add_space(4.0);
+    if draft.confirm_cancel {
+        ui.colored_label(
+            theme::WARNING,
+            "Hay cambios sin guardar. Si sigues, se perderán.",
+        );
+        ui.horizontal(|ui| {
+            if theme::danger_button(ui, "Descartar y continuar").clicked() {
+                context.actions.close_response = true;
+            }
+            if ui.button("Seguir editando").clicked() {
+                draft.confirm_cancel = false;
+            }
+        });
+        return;
+    }
+    ui.horizontal(|ui| {
+        if theme::primary_button(ui, "💾 Guardar edición", true).clicked() {
+            match draft.build() {
+                Ok(edition) => {
+                    draft.error = None;
+                    context.actions.save = Some(edition);
+                }
+                Err(message) => draft.error = Some(message),
+            }
+        }
+        if ui.button("Cancelar").clicked() && draft.request_cancel() {
+            context.actions.close_response = true;
+        }
+        if let Some(key) = view.exchange.key.as_deref().filter(|_| edition.is_some()) {
+            if theme::danger_button(ui, "✖ Descartar edición vigente").clicked() {
+                context.actions.discard = Some(key.to_string());
+            }
+        }
+    });
 }
 
 /// Headers and body of one side of the exchange.
@@ -158,7 +465,7 @@ fn show_message(ui: &mut egui::Ui, id: &str, message: &Message, body: &BodyView)
     if message.headers.is_empty() {
         ui.weak("Sin cabeceras.");
     } else {
-        read_only(
+        body::show_headers(
             ui,
             &format!("{id}-headers"),
             &headers_text(&message.headers),
@@ -186,24 +493,14 @@ fn show_message(ui: &mut egui::Ui, id: &str, message: &Message, body: &BodyView)
             ui.weak("Sin cuerpo.");
         }
         Some(text) => {
-            egui::ScrollArea::vertical()
-                .id_salt(format!("{id}-body-scroll"))
-                .max_height(BODY_MAX_HEIGHT)
-                .show(ui, |ui| read_only(ui, &format!("{id}-body"), text));
+            body::show_viewer(
+                ui,
+                &format!("{id}-body"),
+                text,
+                BodyKind::from_view(body.json),
+            );
         }
         None => {}
     }
     ui.add_space(8.0);
-}
-
-/// Text the user can select and copy but not change.
-fn read_only(ui: &mut egui::Ui, id: &str, text: &str) {
-    let mut shown = text;
-    ui.add(
-        egui::TextEdit::multiline(&mut shown)
-            .id_salt(id)
-            .code_editor()
-            .desired_width(f32::INFINITY)
-            .desired_rows(1),
-    );
 }

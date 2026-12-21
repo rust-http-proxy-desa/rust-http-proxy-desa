@@ -54,3 +54,19 @@ fn parse_accepts_only_64_lowercase_hex_characters() {
     assert!(RequestKey::parse(&"A".repeat(64)).is_none());
     assert!(RequestKey::parse("../../etc/passwd").is_none());
 }
+
+#[test]
+fn a_key_from_the_body_hash_is_the_same_as_computing_it() {
+    use proxy_core::key::sha256_hex;
+    for (method, url, body) in [
+        ("GET", "http://example.com/a?x=1", &b""[..]),
+        ("POST", "http://example.com/a", &b"{\"qty\":1}"[..]),
+        ("post", "http://Example.COM/a", &b"x"[..]),
+    ] {
+        assert_eq!(
+            RequestKey::from_body_hash(method, url, &sha256_hex(body)),
+            RequestKey::compute(method, url, body),
+            "{method} {url}"
+        );
+    }
+}

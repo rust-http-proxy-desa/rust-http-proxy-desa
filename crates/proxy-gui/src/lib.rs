@@ -4,8 +4,11 @@
 //! dependency on a window, so it can be tested without a display.
 
 pub mod app;
+pub mod body_text;
 pub mod editor;
+pub mod exchange_edit;
 pub mod graphics;
+pub mod json_style;
 pub mod report;
 pub mod state;
 pub mod targets_form;

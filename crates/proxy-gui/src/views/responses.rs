@@ -4,7 +4,7 @@ use eframe::egui;
 use proxy_core::api::Command;
 
 use crate::editor::EditorState;
-use crate::state::AppState;
+use crate::state::{AppState, Navigation};
 use crate::theme;
 
 /// Draws the list of stored responses; returns the commands triggered.
@@ -39,13 +39,27 @@ pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
             }
         });
     if let Some(key) = clicked {
-        commands.push(state.select(&key));
+        commands.extend(state.navigate(Navigation::Select(key)));
     }
     commands
 }
 
-/// Draws the detail of the selected response and its delete button.
-pub fn show_detail(ui: &mut egui::Ui, state: &AppState, editor: &mut EditorState) -> Vec<Command> {
+/// Draws the detail of the selected response and its delete button. The
+/// whole panel scrolls, with no box of its own inside (FR-001).
+pub fn show_detail(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    editor: &mut EditorState,
+) -> Vec<Command> {
+    egui::ScrollArea::vertical()
+        .id_salt("stored-detail")
+        .auto_shrink([false, false])
+        .show(ui, |ui| show_loaded(ui, state, editor))
+        .inner
+}
+
+/// The detail itself, once the panel is set up.
+fn show_loaded(ui: &mut egui::Ui, state: &mut AppState, editor: &mut EditorState) -> Vec<Command> {
     let mut commands = Vec::new();
     let Some(key) = state.selected.clone() else {
         ui.add_space(24.0);
@@ -57,28 +71,33 @@ pub fn show_detail(ui: &mut egui::Ui, state: &AppState, editor: &mut EditorState
         });
         return commands;
     };
+    // Only what the header needs is copied: the bodies stay where they are.
     let Some(detail) = &state.detail else {
         ui.weak("Cargando…");
         return commands;
     };
-    let shown = detail.edited.as_ref().or(detail.recorded.as_ref());
-    let Some(entry) = shown else {
+    let Some(entry) = detail.edited.as_ref().or(detail.recorded.as_ref()) else {
         ui.label("La respuesta ya no existe.");
         return commands;
     };
+    let method = entry.request.method.clone();
+    let status = entry.response.status;
+    let url = entry.request.url.clone();
+    let url_warning = entry.url_warning;
+    let edited = detail.edited.is_some();
     ui.horizontal(|ui| {
-        theme::chip(ui, &entry.request.method);
+        theme::chip(ui, &method);
         theme::badge(
             ui,
-            &format!("HTTP {}", entry.response.status),
-            theme::status_color(Some(entry.response.status)),
+            &format!("HTTP {status}"),
+            theme::status_color(Some(status)),
         );
-        if detail.edited.is_some() {
+        if edited {
             theme::badge(ui, "editada", theme::WARNING);
         }
     });
-    ui.label(egui::RichText::new(&entry.request.url).strong());
-    if entry.url_warning {
+    ui.label(egui::RichText::new(&url).strong());
+    if url_warning {
         ui.colored_label(
             theme::WARNING,
             "⚠ La dirección guardada tiene parámetros que parecen secretos.",

@@ -1,6 +1,13 @@
+use bytes::Bytes;
 use proxy_core::api::{Command, Event, ResponseSummary, Source, TrafficEntry, WarningKind};
+use proxy_core::inspector::{Exchange, Message};
+use proxy_core::resend::{ResendBody, ResendError, ResendRequest};
+use proxy_core::store::{ResponseData, StoredResponse};
 use proxy_core::{Mode, StartError};
-use proxy_gui::state::{describe_start_error, AppState, Severity, MAX_TRAFFIC};
+use proxy_gui::state::{
+    describe_resend_error, describe_start_error, AppState, DraftEvent, Inspected, Navigation,
+    Screen, Severity, MAX_TRAFFIC,
+};
 
 fn traffic(url: &str, source: Source, status: u16, mode: Mode) -> TrafficEntry {
     TrafficEntry {
@@ -195,4 +202,330 @@ fn warnings_and_rejections_become_messages() {
 fn start_errors_are_described_for_the_user() {
     let text = describe_start_error(&StartError::PortInUse(8080));
     assert!(text.contains("8080") && text.contains("en uso"), "{text}");
+}
+
+const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn exchange(id: u64, key: Option<&str>) -> Exchange {
+    Exchange {
+        id,
+        method: "GET".into(),
+        url: format!("http://h/{id}"),
+        mode: Mode::Passthrough,
+        source: Source::Network,
+        key: key.map(str::to_string),
+        at: "2026-12-21T10:00:00Z".into(),
+        status: 200,
+        request: Message::default(),
+        response: Message::from_response(&[], &Bytes::from_static(b"x")),
+        request_sha256: "0".repeat(64),
+        verify_tls: true,
+        via_target: false,
+    }
+}
+
+/// A state with the entry `id` open and loaded.
+fn open(id: u64, key: Option<&str>) -> AppState {
+    let mut state = AppState::new(Mode::Passthrough);
+    state.apply(Event::SetsListed {
+        sets: vec!["a".into(), "b".into()],
+        active: "a".into(),
+    });
+    state.inspect(id);
+    state.apply(Event::ExchangeDetail {
+        id,
+        exchange: Some(Box::new(exchange(id, key))),
+    });
+    state
+}
+
+fn edition(key: &str, body: &str) -> StoredResponse {
+    exchange(1, Some(key))
+        .to_stored(ResponseData::from_parts(200, vec![], body.as_bytes()))
+        .unwrap()
+}
+
+fn detail_event(key: &str, edited: Option<StoredResponse>) -> Event {
+    Event::ResponseDetail {
+        key: key.into(),
+        recorded: None,
+        edited: edited.map(Box::new),
+    }
+}
+
+#[test]
+fn the_open_entry_can_ask_for_its_edition() {
+    let mut state = AppState::new(Mode::Passthrough);
+    assert_eq!(state.inspected_key(), None);
+    assert!(state.request_edition().is_none());
+    state.inspect(7);
+    assert!(state.request_edition().is_none(), "still loading");
+
+    let state = open(7, Some(KEY));
+    assert_eq!(state.inspected_key(), Some(KEY));
+    assert!(matches!(state.request_edition(), Some(Command::GetResponse(k)) if k == KEY));
+
+    let state = open(8, None);
+    assert_eq!(state.inspected_key(), None);
+    assert!(state.request_edition().is_none(), "no key, no edition");
+}
+
+#[test]
+fn the_detail_of_the_open_entry_is_kept_and_any_other_is_ignored() {
+    let mut state = open(7, Some(KEY));
+    assert!(state.inspected_detail.is_none());
+
+    let other = "b".repeat(64);
+    state.apply(detail_event(&other, None));
+    assert!(state.inspected_detail.is_none(), "another key");
+
+    state.apply(detail_event(KEY, Some(edition(KEY, "x"))));
+    let detail = state.inspected_detail.clone().expect("kept");
+    assert_eq!(detail.key, KEY);
+    assert!(detail.edited.is_some());
+    assert!(
+        state.detail.is_none(),
+        "it is not the stored-response detail"
+    );
+}
+
+#[test]
+fn the_detail_is_forgotten_when_the_entry_set_or_selection_changes() {
+    let fill = |state: &mut AppState| {
+        state.apply(detail_event(KEY, Some(edition(KEY, "x"))));
+        assert!(state.inspected_detail.is_some());
+    };
+    let mut state = open(7, Some(KEY));
+    fill(&mut state);
+    state.inspect(8);
+    assert!(state.inspected_detail.is_none());
+
+    let mut state = open(7, Some(KEY));
+    fill(&mut state);
+    state.select("k");
+    assert!(state.inspected_detail.is_none());
+
+    let mut state = open(7, Some(KEY));
+    fill(&mut state);
+    state.apply(Event::SetsListed {
+        sets: vec!["a".into(), "b".into()],
+        active: "b".into(),
+    });
+    assert!(state.inspected_detail.is_none());
+}
+
+#[test]
+fn saving_an_edition_waits_for_the_core_to_confirm_it() {
+    let mut state = open(7, Some(KEY));
+    let sent = edition(KEY, "new");
+    let command = state.save_override(sent.clone());
+    let Command::SaveOverride { key, response } = command else {
+        panic!("expected SaveOverride");
+    };
+    assert_eq!(key, KEY);
+    assert_eq!(*response, sent);
+    assert!(state.take_draft_events().is_empty(), "not saved yet");
+
+    // The core confirms with the edition it stored (it only adds `edited_at`).
+    let mut stored = sent;
+    stored.edited_at = Some("2026-12-21T10:01:00Z".into());
+    state.apply(detail_event(KEY, Some(stored)));
+    assert_eq!(
+        state.take_draft_events(),
+        vec![DraftEvent::EditSaved { key: KEY.into() }]
+    );
+    assert!(state.take_draft_events().is_empty(), "taken once");
+    let message = state.messages.last().expect("a message");
+    assert_eq!(message.severity, Severity::Info);
+    assert_eq!(message.text, "Edición guardada en el conjunto «a»");
+}
+
+#[test]
+fn an_old_detail_does_not_confirm_a_save_that_is_still_waiting() {
+    let mut state = open(7, Some(KEY));
+    state.save_override(edition(KEY, "new"));
+    let mut older = edition(KEY, "older");
+    older.edited_at = Some("2026-12-21T09:00:00Z".into());
+    state.apply(detail_event(KEY, Some(older)));
+    assert!(state.take_draft_events().is_empty());
+    assert!(state.messages.is_empty());
+}
+
+#[test]
+fn a_rejected_edition_says_why_and_keeps_the_draft_open() {
+    let mut state = open(7, Some(KEY));
+    state.save_override(edition(KEY, "new"));
+    state.apply(Event::OverrideRejected {
+        key: KEY.into(),
+        reason: "disk full".into(),
+    });
+    assert_eq!(
+        state.take_draft_events(),
+        vec![DraftEvent::EditRejected {
+            key: KEY.into(),
+            reason: "disk full".into()
+        }]
+    );
+    let message = state.messages.last().unwrap();
+    assert_eq!(message.severity, Severity::Error);
+    assert!(message.text.contains("disk full"));
+}
+
+#[test]
+fn a_rejection_nobody_waited_for_is_only_a_message() {
+    let mut state = open(7, Some(KEY));
+    state.apply(Event::OverrideRejected {
+        key: KEY.into(),
+        reason: "x".into(),
+    });
+    assert!(state.take_draft_events().is_empty());
+    assert_eq!(state.messages.len(), 1);
+    assert!(matches!(state.inspected, Inspected::Ready(_)));
+}
+
+fn resend_request(from: u64) -> ResendRequest {
+    ResendRequest {
+        from,
+        method: "POST".into(),
+        url: "http://h/items".into(),
+        headers: Vec::new(),
+        body: ResendBody::Edited("{}".into()),
+    }
+}
+
+#[test]
+fn resending_sends_the_command_and_remembers_which_one_is_in_flight() {
+    let mut state = open(7, Some(KEY));
+    assert_eq!(state.pending_resend, None);
+    let command = state.resend(resend_request(7));
+    assert!(matches!(&command, Command::Resend(request) if request.from == 7));
+    assert_eq!(state.pending_resend, Some(7));
+}
+
+#[test]
+fn the_result_of_the_pending_resend_is_marked_and_announced() {
+    let mut state = open(7, Some(KEY));
+    state.resend(resend_request(7));
+    let commands = state.apply(Event::Resent { from: 7, id: 9 });
+    assert!(commands.is_empty(), "opening it is up to finish_resend");
+    assert_eq!(state.resent.get(&9), Some(&7));
+    assert_eq!(
+        state.take_draft_events(),
+        vec![DraftEvent::ResendDone { id: 9 }]
+    );
+    assert_eq!(state.pending_resend, None);
+    assert!(
+        matches!(state.inspected, Inspected::Ready(_)),
+        "nothing opened yet"
+    );
+}
+
+#[test]
+fn a_result_nobody_waits_for_only_leaves_its_mark() {
+    // No resend in flight.
+    let mut state = open(7, Some(KEY));
+    state.apply(Event::Resent { from: 7, id: 9 });
+    assert_eq!(state.resent.get(&9), Some(&7));
+    assert!(state.take_draft_events().is_empty());
+    assert!(matches!(state.inspected, Inspected::Ready(_)));
+
+    // The user went elsewhere in the meantime.
+    let mut state = open(7, Some(KEY));
+    state.resend(resend_request(7));
+    state.navigate(Navigation::Screen(Screen::Settings));
+    assert_eq!(state.pending_resend, None, "any navigation forgets it");
+    state.apply(Event::Resent { from: 7, id: 9 });
+    assert_eq!(state.resent.get(&9), Some(&7));
+    assert!(state.take_draft_events().is_empty());
+
+    // The result of another entry's resend is not the one that is awaited.
+    let mut state = open(7, Some(KEY));
+    state.resend(resend_request(7));
+    state.apply(Event::Resent { from: 3, id: 9 });
+    assert!(state.take_draft_events().is_empty());
+    assert_eq!(state.pending_resend, Some(7));
+}
+
+#[test]
+fn a_refused_resend_says_why_and_keeps_the_draft_open() {
+    let mut state = open(7, Some(KEY));
+    state.resend(resend_request(7));
+    state.apply(Event::ResendRejected {
+        error: ResendError::UrlNotHttp,
+    });
+    let text = describe_resend_error(&ResendError::UrlNotHttp);
+    assert_eq!(
+        state.take_draft_events(),
+        vec![DraftEvent::ResendRejected {
+            message: text.clone()
+        }]
+    );
+    assert_eq!(state.pending_resend, None);
+    let message = state.messages.last().expect("a message");
+    assert_eq!(message.severity, Severity::Error);
+    assert!(message.text.contains(&text), "{}", message.text);
+    assert!(matches!(state.inspected, Inspected::Ready(_)));
+
+    // Nobody was waiting: only the message.
+    state.apply(Event::ResendRejected {
+        error: ResendError::UrlInvalid,
+    });
+    assert!(state.take_draft_events().is_empty());
+    assert_eq!(state.messages.len(), 2);
+}
+
+#[test]
+fn the_refusals_are_explained_with_the_texts_of_the_contract() {
+    let cases = [
+        (
+            ResendError::MethodInvalid,
+            "El método no es válido (por ejemplo GET, POST, PUT o DELETE; CONNECT no se admite)",
+        ),
+        (
+            ResendError::UrlInvalid,
+            "La dirección no es válida; escribe algo como https://api.ejemplo.com/ruta",
+        ),
+        (
+            ResendError::UrlNotHttp,
+            "La dirección debe empezar por http:// o https://",
+        ),
+        (ResendError::UrlNoHost, "Falta el servidor en la dirección"),
+        (
+            ResendError::UrlHasCredentials,
+            "La dirección no puede incluir usuario ni contraseña",
+        ),
+        (
+            ResendError::UrlHasFragment,
+            "La dirección no puede incluir fragmento (#): ningún cliente lo envía",
+        ),
+        (
+            ResendError::UrlPointsToProxy,
+            "La dirección apunta al propio proxy; usa la del servidor real",
+        ),
+        (
+            ResendError::HeaderInvalid("bad name".into()),
+            "La cabecera «bad name» no es válida en HTTP",
+        ),
+    ];
+    for (error, text) in cases {
+        assert_eq!(describe_resend_error(&error), text);
+    }
+}
+
+#[test]
+fn the_mark_of_a_resend_goes_when_its_entry_leaves_the_traffic() {
+    let mut state = AppState::new(Mode::Passthrough);
+    let numbered = |id: u64| TrafficEntry {
+        id,
+        ..traffic("http://h/x", Source::Network, 200, Mode::Passthrough)
+    };
+    state.apply(Event::Traffic(numbered(1)));
+    state.apply(Event::Resent { from: 0, id: 1 });
+    assert_eq!(state.resent.get(&1), Some(&0));
+    for id in 2..=(MAX_TRAFFIC as u64) {
+        state.apply(Event::Traffic(numbered(id)));
+    }
+    assert!(state.resent.contains_key(&1), "still in the list");
+    state.apply(Event::Traffic(numbered(MAX_TRAFFIC as u64 + 1)));
+    assert!(!state.resent.contains_key(&1), "its entry is gone");
 }

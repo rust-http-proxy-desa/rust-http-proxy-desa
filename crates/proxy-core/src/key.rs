@@ -32,11 +32,17 @@ pub fn normalize_url(url: &str) -> String {
 impl RequestKey {
     /// Computes the key of a request. Headers never take part.
     pub fn compute(method: &str, url: &str, body: &[u8]) -> Self {
+        Self::from_body_hash(method, url, &sha256_hex(body))
+    }
+
+    /// Computes the key of a request whose body was already hashed, so the
+    /// body is hashed only once per request.
+    pub fn from_body_hash(method: &str, url: &str, body_sha256: &str) -> Self {
         let input = format!(
             "{}\n{}\n{}",
             method.to_ascii_uppercase(),
             normalize_url(url),
-            sha256_hex(body)
+            body_sha256
         );
         Self(sha256_hex(input.as_bytes()))
     }

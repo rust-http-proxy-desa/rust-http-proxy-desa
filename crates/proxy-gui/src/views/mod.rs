@@ -1,6 +1,7 @@
 //! Views drawn with egui. Each one reads the [`AppState`](crate::state::AppState)
 //! and returns the commands the user triggered.
 
+pub mod body;
 pub mod editor;
 pub mod exchange;
 pub mod mode_bar;
