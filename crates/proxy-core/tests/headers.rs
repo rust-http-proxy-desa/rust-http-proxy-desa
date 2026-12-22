@@ -1,7 +1,4 @@
-use hyper::header::{HeaderMap, HeaderValue};
-use proxy_core::headers::{
-    filter_response_headers, is_forbidden, is_internal, request_has_credentials, without_encoding,
-};
+use proxy_core::headers::{filter_response_headers, is_forbidden, is_internal, without_encoding};
 
 fn pairs(names: &[&str]) -> Vec<(String, String)> {
     names
@@ -46,20 +43,6 @@ fn is_forbidden_matches_exactly_the_session_secrets() {
     assert!(is_forbidden("proxy-authorization"));
     assert!(!is_forbidden("content-type"));
     assert!(!is_forbidden("x-api-key-id"));
-}
-
-#[test]
-fn request_credentials_are_detected() {
-    let mut headers = HeaderMap::new();
-    assert!(!request_has_credentials(&headers));
-    headers.insert("accept", HeaderValue::from_static("*/*"));
-    assert!(!request_has_credentials(&headers));
-    headers.insert("authorization", HeaderValue::from_static("Bearer x"));
-    assert!(request_has_credentials(&headers));
-
-    let mut cookies = HeaderMap::new();
-    cookies.insert("cookie", HeaderValue::from_static("a=b"));
-    assert!(request_has_credentials(&cookies));
 }
 
 #[test]

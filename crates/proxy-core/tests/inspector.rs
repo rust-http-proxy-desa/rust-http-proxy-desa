@@ -129,11 +129,13 @@ async fn credentials_are_never_kept_by_the_inspector() {
     }
     // The body of the response is still readable.
     assert_eq!(exchange.response.view().text.as_deref(), Some("cookie set"));
-    assert_eq!(
-        cached_files(&proxy),
-        Vec::<std::path::PathBuf>::new(),
-        "a request with credentials is still not stored"
-    );
+    // Its response is stored (spec 004), and the file carries no secret either.
+    assert_eq!(cached_files(&proxy).len(), 1);
+    for (path, text) in proxy.stored_files() {
+        for secret in ["SUPER-SECRET-TOKEN", "MY-OWN-COOKIE", "SECRET-SESSION"] {
+            assert!(!text.contains(secret), "{secret} in {}", path.display());
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

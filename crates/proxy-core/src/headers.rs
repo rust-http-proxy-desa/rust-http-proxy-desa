@@ -1,7 +1,5 @@
 //! Header filtering (constitution, principle II).
 
-use hyper::header::HeaderMap;
-
 /// Headers that MUST never be stored or served from the cache.
 const FORBIDDEN: [&str; 5] = [
     "set-cookie",
@@ -68,11 +66,4 @@ where
         .into_iter()
         .filter(|(name, _)| !is_forbidden(name) && !is_hop_by_hop(name))
         .collect()
-}
-
-/// Whether a request carries credentials; its response must not be cached.
-pub fn request_has_credentials(headers: &HeaderMap) -> bool {
-    ["cookie", "authorization", "proxy-authorization"]
-        .iter()
-        .any(|name| headers.contains_key(*name))
 }

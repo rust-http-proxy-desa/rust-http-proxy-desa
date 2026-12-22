@@ -1,9 +1,11 @@
 //! The inspector in the interface: clicking a traffic entry opens its request
 //! and response (state transitions, texts and the click itself).
 
+mod common;
+
 use bytes::Bytes;
 use eframe::egui;
-use proxy_core::api::{Command, Event, ResponseSummary, Source, TrafficEntry};
+use proxy_core::api::{Command, Event, ResponseSummary, SaveOutcome, Source, TrafficEntry};
 use proxy_core::inspector::{BodyNote, Exchange, Message, REDACTED};
 use proxy_core::Mode;
 use proxy_gui::exchange_edit::Drafts;
@@ -21,6 +23,7 @@ fn entry(id: u64) -> TrafficEntry {
         key: None,
         url_warning: false,
         at: "2026-12-21T10:00:00Z".into(),
+        save: SaveOutcome::NotRecording,
     }
 }
 
@@ -42,6 +45,7 @@ fn exchange_of(id: u64, body: &str) -> Exchange {
         request_sha256: String::new(),
         verify_tls: true,
         via_target: false,
+        save: SaveOutcome::NotRecording,
     }
 }
 
@@ -220,26 +224,18 @@ fn click(ctx: &egui::Context, state: &mut AppState, pos: egui::Pos2) -> Vec<Comm
 
 #[test]
 fn clicking_a_traffic_entry_opens_it_in_the_inspector() {
-    let ctx = egui::Context::default();
     let mut state = AppState::new(Mode::Passthrough);
     state.apply(Event::Traffic(entry(7)));
-    // Two frames so the list is laid out before the pointer arrives.
-    frame(&ctx, &mut state, Vec::new());
-    frame(&ctx, &mut state, Vec::new());
+    let mut list = common::ListScreen::traffic(state);
 
-    // The entry sits below the filter box; walk down the column until it answers.
-    let mut found = Vec::new();
-    for y in (0..300).step_by(4) {
-        found = click(&ctx, &mut state, egui::pos2(120.0, y as f32));
-        if !found.is_empty() {
-            break;
-        }
-    }
+    // The entry sits under its destination: click on its route (`/7`).
+    assert!(list.click("/7"), "the route is on the screen");
     assert!(
-        matches!(found.as_slice(), [Command::GetExchange(7)]),
-        "clicking the entry must ask for its exchange, got {found:?}"
+        matches!(list.commands.as_slice(), [Command::GetExchange(7)]),
+        "clicking the entry must ask for its exchange, got {:?}",
+        list.commands
     );
-    assert_eq!(state.inspected, Inspected::Loading(7));
+    assert_eq!(list.state.inspected, Inspected::Loading(7));
 }
 
 #[test]

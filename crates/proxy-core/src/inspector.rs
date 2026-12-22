@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use bytes::Bytes;
 use hyper::header::HeaderMap;
 
-use crate::api::Source;
+use crate::api::{SaveOutcome, Source};
 use crate::headers;
 use crate::mode::Mode;
 use crate::secrets;
@@ -68,6 +68,8 @@ pub struct Exchange {
     pub verify_tls: bool,
     /// Whether the request was completed by a target.
     pub via_target: bool,
+    /// Copy of the `save` of its traffic entry.
+    pub save: SaveOutcome,
 }
 
 /// The headers of a message split for editing: the ones a person can write

@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use proxy_core::api::{Command, Event, ResponseSummary, Source, TrafficEntry, WarningKind};
+use proxy_core::api::{
+    Command, Event, ResponseSummary, SaveOutcome, Source, TrafficEntry, WarningKind,
+};
 use proxy_core::inspector::{BodyView, Exchange};
 use proxy_core::resend::{ResendError, ResendRequest};
 use proxy_core::store::StoredResponse;
@@ -586,7 +588,9 @@ impl AppState {
             };
             self.push_message(Severity::Error, text);
         }
-        let refresh = entry.source == Source::Network && entry.mode == Mode::Record;
+        // Only a response stored just now changes the list; the core stores it
+        // before it emits the entry, so the list asked for now already has it.
+        let refresh = entry.save == SaveOutcome::Stored;
         self.traffic.push(entry);
         if self.traffic.len() > MAX_TRAFFIC {
             let gone = self.traffic.remove(0);

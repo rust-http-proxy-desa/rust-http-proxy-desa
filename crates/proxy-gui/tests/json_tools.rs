@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 use eframe::egui;
-use proxy_core::api::Source;
+use proxy_core::api::{SaveOutcome, Source};
 use proxy_core::inspector::{Exchange, Message};
 use proxy_core::jsontext::{self, tokens, TokenKind};
 use proxy_core::Mode;
@@ -125,6 +125,7 @@ fn exchange(response_body: &[u8], request_body: &[u8]) -> ExchangeView {
         request_sha256: "0".repeat(64),
         verify_tls: true,
         via_target: false,
+        save: SaveOutcome::NotRecording,
     })
 }
 

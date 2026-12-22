@@ -12,12 +12,34 @@ línea de comandos.
 
 | Modo | CLI | Qué hace |
 |------|-----|----------|
-| Grabar | `record` | Reenvía a la red y guarda la respuesta |
+| Grabar | `record` | Si la petición ya está guardada, devuelve lo guardado sin ir a la red; si no, la reenvía a la red y guarda la respuesta |
 | Solo caché | `replay` | Responde solo desde lo guardado; sin respuesta guardada devuelve `504` con `X-Proxy-Cache: MISS` |
 | Caché si falla la red | `fallback` | Prueba la red; si falla, sirve lo guardado (o `502` con `X-Proxy-Cache: ERROR`) |
 | Pasar | `passthrough` | Reenvía sin leer ni escribir la caché |
 
 El modo se puede cambiar en cualquier momento desde la interfaz y afecta a las peticiones nuevas.
+
+### Modo Grabar
+
+- **Todo se guarda solo.** La respuesta de cada petición que el servidor contesta aparece en
+  *Respuestas guardadas* sin pulsar nada, sea cual sea el método y el estado (también `404` y
+  `500`) y **lleve o no `Cookie`, `Authorization` o `Proxy-Authorization`**: la petición nunca se
+  guarda, y de la respuesta solo las cabeceras permitidas (sin `Set-Cookie`).
+- **Repetir devuelve lo guardado.** Si una petición coincide en método, dirección completa y
+  cuerpo con una respuesta guardada (o con tu edición), el proxy la devuelve **sin ir a la red**,
+  con `X-Proxy-Cache: HIT` (u `OVERRIDE`), también con el wifi apagado y para `POST`, `PUT`,
+  `PATCH` y `DELETE`: el servidor no ve la repetición.
+- **La copia no se refresca sola.** Para volver a pedirla al servidor, bórrala de *Respuestas
+  guardadas* (o usa *Pasar*). Un `401` o un `500` guardado se sigue devolviendo hasta que lo
+  borres.
+- **Una respuesta ligada a una sesión se devuelve también a otra sesión** que haga la misma
+  petición: si cambias de usuario, usa un [conjunto](#conjuntos) distinto por usuario o sesión.
+- **Los cuerpos de las respuestas se guardan tal cual.** La protección cubre las cookies y las
+  cabeceras de autorización, no el contenido: si el servidor devuelve un token o datos personales
+  en el cuerpo, quedan guardados.
+- En **Tráfico**, cada entrada de este modo lleva una etiqueta: «guardada», «servida de lo
+  guardado» o «no guardada: motivo» (demasiado grande, error al guardar, sin respuesta del
+  servidor). En los demás modos no aparece.
 
 ## Uso rápido
 
@@ -132,10 +154,19 @@ las peticiones en modo proxy clásico siguen verificando el certificado.
 
 ## Inspeccionar el tráfico
 
+**Tráfico** y **Respuestas guardadas** se dibujan como un árbol: cada **destino** (el servidor
+real, con su esquema y puerto, por ejemplo `http://127.0.0.1:9000`) es una carpeta que se
+pliega con un clic y muestra entre paréntesis cuántas entradas tiene; dentro van las **rutas**
+(`/session`, `/message?id=3`), cada una con su método y su estado. Los destinos salen en el
+orden en que aparecieron, y la dirección completa se ve al dejar el ratón sobre la ruta. El
+filtro de **Tráfico** oculta los destinos que se quedan sin coincidencias. Lo que el propio
+proxy contesta sin llegar a ningún servidor (por ejemplo, una ruta sin destino configurado)
+cuelga de «sin destino».
+
 Haz clic en cualquier entrada de la columna **Tráfico** y el panel central muestra la
 **petición y la respuesta** completas: método, dirección, estado, cabeceras y cuerpo de cada
 una, con botón *Copiar* para el cuerpo. Sirve en **todos los modos**, también en *Pasar* y con
-peticiones autenticadas, que no se guardan en la caché.
+peticiones autenticadas.
 
 El cuerpo se ve **completo**, sin cortes ni cajas con barra de desplazamiento propia: la
 petición y la respuesta se desplazan juntas con la ventana. El JSON se muestra con sangría y
@@ -212,16 +243,18 @@ petición sale como si la hubiera hecho tu app, y **el resultado aparece como un
 del tráfico**, marcada como *reenviada*.
 
 - **Se trata según el modo activo**, igual que cualquier otra petición: en *Pasar* va al
-  servidor real; en *Grabar* va al servidor real y guarda su respuesta; en *Solo caché*
+  servidor real; en *Grabar* devuelve lo guardado si coincide método, dirección y cuerpo con una
+  respuesta guardada y, si no, va al servidor real y guarda su respuesta (para llegar al servidor
+  con una petición ya guardada, usa *Pasar* o borra la respuesta guardada); en *Solo caché*
   responde lo guardado (o una edición) y, si no hay nada, `504`; en *Caché si falla la red*
   prueba la red y, si falla, sirve lo guardado. La entrada original no cambia.
 - El método y la dirección se validan antes de enviar (`http://` o `https://`, sin usuario ni
   contraseña ni fragmento `#`, y que no apunte al propio proxy); si algo no vale, el formulario
   lo dice con el motivo y no se envía nada.
 - Las cabeceras `Authorization`, `Cookie` y `Proxy-Authorization` **sí se pueden escribir y se
-  envían**, pero no se guardan en ningún sitio (ver [qué se guarda](#qué-se-guarda-y-qué-no)). Las
-  de la petición original no aparecen en el texto, porque el inspector nunca guardó su valor:
-  si las necesitas, escríbelas.
+  envían**, pero **no se guardan** en ningún sitio; la respuesta sí, sin ellas (ver
+  [qué se guarda](#qué-se-guarda-y-qué-no)). Las de la petición original no aparecen en el
+  texto, porque el inspector nunca guardó su valor: si las necesitas, escríbelas.
 - Si no tocas el cuerpo, sale con los mismos bytes que el original. Si lo cambias, sale como el
   texto que ves (sin `Content-Encoding` ni `Content-Length` heredados). Un cuerpo incompleto
   (cortado al capturarlo) o en una compresión desconocida no se puede reenviar.
@@ -248,14 +281,16 @@ ese tráfico; la interfaz avisa cuando un cliente rechaza el certificado.
 - **No se guarda**: cookies, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, ni las
   cabeceras ni el cuerpo de las **peticiones** (solo método, dirección y un hash del cuerpo).
   (El [inspector](#inspeccionar-el-tráfico) sí muestra la petición completa, pero solo en memoria.)
-  Las respuestas a peticiones que llevan cookies o autorización tampoco se guardan.
+  La respuesta a una petición que lleva cookies o autorización **sí se guarda**, pero sin esas
+  cabeceras ni las cookies de la respuesta.
 - **Sí se guarda tal cual**: la dirección completa, incluidos los parámetros
   (`?api_key=...`), porque forman parte de la identidad de la petición. La interfaz marca con ⚠
   las direcciones cuyos parámetros parecen secretos. **Cuidado al compartir una caché.**
 - Dos peticiones son la misma si coinciden método, dirección completa y cuerpo; las cabeceras
   no cuentan.
-- Un [reenvío](#reenviar-una-petición-editada) en modo *Grabar* guarda **su respuesta** como
-  cualquier otra, pero nunca la petición: ni las cabeceras que escribiste ni el cuerpo.
+- Un [reenvío](#reenviar-una-petición-editada) en modo *Grabar* se trata como cualquier otra
+  petición: devuelve lo guardado si ya lo hay y, si no, guarda **su respuesta**; nunca la
+  petición: ni las cabeceras que escribiste ni el cuerpo.
 
 ## Si macOS no deja abrirlo
 

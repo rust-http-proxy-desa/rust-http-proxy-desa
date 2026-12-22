@@ -45,6 +45,42 @@ async fn serving_from_the_cache_is_fast() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn serving_what_is_stored_without_leaving_record_mode_is_fast() {
+    let mut upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Record);
+    let client = proxy.client();
+    client
+        .get(upstream.url("/big?n=100000"))
+        .send()
+        .await
+        .unwrap();
+    upstream.stop().await;
+
+    // Same as above, but the mode stays Record (spec 004, SC-006).
+    client
+        .get(upstream.url("/big?n=100000"))
+        .send()
+        .await
+        .unwrap();
+    let mut worst = Duration::ZERO;
+    for _ in 0..20 {
+        let start = Instant::now();
+        let response = client
+            .get(upstream.url("/big?n=100000"))
+            .send()
+            .await
+            .unwrap();
+        let body = response.bytes().await.unwrap();
+        worst = worst.max(start.elapsed());
+        assert_eq!(body.len(), 100_000);
+    }
+    assert!(
+        worst < Duration::from_millis(100),
+        "slowest stored answer in Record mode took {worst:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_mode_change_takes_effect_in_under_a_second() {
     let upstream = spawn_upstream().await;
     let proxy = TestProxy::start(Mode::Passthrough);

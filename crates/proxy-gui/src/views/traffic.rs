@@ -3,9 +3,11 @@
 use eframe::egui;
 use proxy_core::api::Command;
 
-use super::{source_color, source_label};
+use super::{source_color, source_label, tone_color};
+use crate::saved_note::saved_note;
 use crate::state::{AppState, Navigation};
 use crate::theme;
+use crate::tree::{group_by_destination, group_title};
 
 /// Draws the filter box and the traffic list; returns the commands triggered.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
@@ -25,31 +27,44 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                 ui.label(egui::RichText::new("Aún no hay peticiones.").weak());
             }
             ui.spacing_mut().item_spacing.y = 2.0;
-            for entry in state.visible_traffic() {
-                let row = egui::UiBuilder::new().sense(egui::Sense::click());
-                let response = ui
-                    .scope_builder(row, |ui| {
-                        // Text that can be selected would swallow the click.
-                        ui.style_mut().interaction.selectable_labels = false;
-                        let fill = if open == Some(entry.id) {
-                            ui.visuals().selection.bg_fill
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        };
-                        egui::Frame::new()
-                            .fill(fill)
-                            .corner_radius(egui::CornerRadius::same(4))
-                            .inner_margin(egui::Margin::symmetric(6, 4))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                show_entry(ui, entry, state.resent.contains_key(&entry.id));
-                            });
-                    })
-                    .response
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if response.clicked() {
-                    clicked = Some(entry.id);
-                }
+            // One fold per destination, with the routes asked of it inside.
+            let visible = state.visible_traffic();
+            let groups = group_by_destination(visible.iter().map(|e| (e.url.as_str(), *e)));
+            for group in &groups {
+                egui::CollapsingHeader::new(
+                    egui::RichText::new(group_title(group.destination, group.items.len())).strong(),
+                )
+                .id_salt(("traffic", group.destination))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for (route, entry) in &group.items {
+                        let row = egui::UiBuilder::new().sense(egui::Sense::click());
+                        let response = ui
+                            .scope_builder(row, |ui| {
+                                // Text that can be selected would swallow the click.
+                                ui.style_mut().interaction.selectable_labels = false;
+                                let fill = if open == Some(entry.id) {
+                                    ui.visuals().selection.bg_fill
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                };
+                                egui::Frame::new()
+                                    .fill(fill)
+                                    .corner_radius(egui::CornerRadius::same(4))
+                                    .inner_margin(egui::Margin::symmetric(6, 4))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        let resent = state.resent.contains_key(&entry.id);
+                                        show_entry(ui, entry, route, resent);
+                                    });
+                            })
+                            .response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if response.clicked() {
+                            clicked = Some(entry.id);
+                        }
+                    }
+                });
             }
         });
     clicked
@@ -57,12 +72,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
         .unwrap_or_default()
 }
 
-/// The two lines of one entry: method and address, then status and origin.
-fn show_entry(ui: &mut egui::Ui, entry: &proxy_core::api::TrafficEntry, resent: bool) {
+/// The two lines of one entry: method and route (its destination is the
+/// fold it sits in), then status and origin. The whole address shows when the
+/// pointer rests on the route.
+fn show_entry(ui: &mut egui::Ui, entry: &proxy_core::api::TrafficEntry, route: &str, resent: bool) {
     ui.horizontal(|ui| {
         ui.colored_label(source_color(entry.source), "●");
         ui.label(egui::RichText::new(&entry.method).monospace().strong());
-        ui.add(egui::Label::new(&entry.url).truncate());
+        ui.add(egui::Label::new(route).truncate())
+            .on_hover_text(&entry.url);
     });
     ui.horizontal(|ui| {
         ui.add_space(18.0);
@@ -80,6 +98,14 @@ fn show_entry(ui: &mut egui::Ui, entry: &proxy_core::api::TrafficEntry, resent: 
                 .small()
                 .weak(),
         );
+        if let Some(note) = saved_note(entry.mode, entry.source, entry.save) {
+            ui.label(
+                egui::RichText::new(note.text)
+                    .small()
+                    .color(tone_color(ui, note.tone)),
+            )
+            .on_hover_text(note.hover);
+        }
         if resent {
             ui.label(
                 egui::RichText::new("reenviada")

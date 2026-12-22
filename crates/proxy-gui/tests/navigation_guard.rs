@@ -1,7 +1,9 @@
 //! Leaving an entry, a set or a screen with unsaved changes asks first
 //! (FR-014, SC-010).
 
-use proxy_core::api::{Command, Event, ResponseSummary, Source, TrafficEntry, WarningKind};
+use proxy_core::api::{
+    Command, Event, ResponseSummary, SaveOutcome, Source, TrafficEntry, WarningKind,
+};
 use proxy_core::Mode;
 use proxy_gui::state::{AppState, Inspected, Navigation, Screen};
 
@@ -135,6 +137,7 @@ fn what_the_core_reports_does_not_touch_the_drafts() {
         key: None,
         url_warning: false,
         at: "2026-12-21T10:00:00Z".into(),
+        save: SaveOutcome::NotRecording,
     }));
     state.apply(Event::ModeChanged(Mode::ReplayOnly));
     state.apply(Event::ResponsesListed(vec![ResponseSummary {

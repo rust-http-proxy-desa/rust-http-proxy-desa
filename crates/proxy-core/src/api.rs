@@ -33,6 +33,30 @@ impl Source {
     }
 }
 
+/// What happened to the stored copy of the response of a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// Nothing to store: the mode does not record, or the proxy answered by itself.
+    NotRecording,
+    /// Record mode: the server answered and the response was stored now.
+    Stored,
+    /// Record mode: an edit or a recording answered; the network was not used.
+    AlreadyStored,
+    /// Record mode: nothing was stored.
+    NotStored(NotStoredReason),
+}
+
+/// Why the response of a request was not stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotStoredReason {
+    /// The body is larger than `max_body_bytes`.
+    TooLarge,
+    /// Writing to the cache failed.
+    WriteFailed,
+    /// The server did not answer, so there was nothing to store.
+    NoResponse,
+}
+
 /// One processed request, as shown in the traffic list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrafficEntry {
@@ -45,6 +69,8 @@ pub struct TrafficEntry {
     pub key: Option<String>,
     pub url_warning: bool,
     pub at: String,
+    /// What happened to the stored copy of the response.
+    pub save: SaveOutcome,
 }
 
 /// Summary of one stored entry for the responses list.

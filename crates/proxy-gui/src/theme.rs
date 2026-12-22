@@ -195,15 +195,17 @@ pub fn segmented<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// A small coloured pill with a short text.
-pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
+/// A small coloured pill with a short text. The response is the pill's, so a
+/// caller can add a hover text to it.
+pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
     egui::Frame::new()
         .fill(color.gamma_multiply(0.14))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(12.0).color(color));
-        });
+        })
+        .response
 }
 
 /// A value in code font, such as a path prefix.

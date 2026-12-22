@@ -6,7 +6,7 @@ use std::str::FromStr;
 /// How the proxy treats each request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {
-    /// Forward to the network and record the response.
+    /// Serve what is stored; otherwise forward to the network and store the response.
     Record,
     /// Serve only from the cache; never touch the network.
     ReplayOnly,

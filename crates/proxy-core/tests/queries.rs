@@ -82,6 +82,27 @@ async fn deleting_a_response_removes_it_from_the_cache() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_stored_response_makes_record_go_to_the_network_again() {
+    let upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Record);
+    let client = proxy.client();
+    client.get(upstream.url("/json")).send().await.unwrap();
+    let again = client.get(upstream.url("/json")).send().await.unwrap();
+    assert_eq!(again.headers()["x-proxy-cache"], "HIT");
+    assert_eq!(upstream.hits(), 1);
+
+    // Deleting it is how a stored response is refreshed (spec 004, FR-006).
+    let key = responses(&proxy)[0].key.clone();
+    proxy.handle.send(Command::DeleteResponse(key)).unwrap();
+    proxy.wait_for(|e| matches!(e, Event::ResponsesListed(l) if l.is_empty()));
+
+    let fresh = client.get(upstream.url("/json")).send().await.unwrap();
+    assert!(!fresh.headers().contains_key("x-proxy-cache"));
+    assert_eq!(upstream.hits(), 2, "the server was asked again");
+    assert_eq!(responses(&proxy).len(), 1, "and its response was stored");
+}
+
 #[test]
 fn unknown_or_malformed_keys_do_not_crash_the_core() {
     let proxy = TestProxy::start(Mode::Passthrough);

@@ -84,32 +84,26 @@ async fn the_override_is_served_instead_of_the_recorded_response() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn re_recording_updates_the_recorded_response_but_keeps_the_override() {
+async fn in_record_mode_the_override_is_served_and_nothing_is_rewritten() {
     let upstream = spawn_upstream().await;
     let proxy = TestProxy::start(Mode::Record);
     let client = proxy.client();
     let recorded = record_json(&proxy, &upstream).await;
     save(&proxy, &edited_copy(&recorded, "EDITED"));
-    let override_path = proxy
-        .data_dir()
-        .join(format!("sets/default/overrides/{}.json", recorded.key));
+    let sets = proxy.data_dir().join("sets/default");
+    let recorded_path = sets.join(format!("responses/{}.json", recorded.key));
+    let override_path = sets.join(format!("overrides/{}.json", recorded.key));
+    let recorded_before = std::fs::read(&recorded_path).unwrap();
     let override_before = std::fs::read(&override_path).unwrap();
+    let hits = upstream.hits();
 
-    // Record again: the real response comes back and the recorded one is refreshed.
-    let real = client.get(upstream.url("/json")).send().await.unwrap();
-    assert_eq!(real.text().await.unwrap(), "{\"items\":[1,2]}");
-    let (recorded_after, edited_after) = detail(&proxy, &recorded.key);
-    assert_ne!(
-        recorded_after.unwrap().recorded_at,
-        recorded.recorded_at,
-        "recorded was refreshed"
-    );
-    assert!(edited_after.is_some());
-    assert_eq!(
-        std::fs::read(&override_path).unwrap(),
-        override_before,
-        "override file untouched"
-    );
+    // Record mode answers with the edition and does not ask the server.
+    let served = client.get(upstream.url("/json")).send().await.unwrap();
+    assert_eq!(served.headers()["x-proxy-cache"], "OVERRIDE");
+    assert_eq!(served.text().await.unwrap(), "EDITED");
+    assert_eq!(upstream.hits(), hits, "the server was not asked");
+    assert_eq!(std::fs::read(&recorded_path).unwrap(), recorded_before);
+    assert_eq!(std::fs::read(&override_path).unwrap(), override_before);
 
     proxy.set_mode(Mode::ReplayOnly);
     let replay = client.get(upstream.url("/json")).send().await.unwrap();

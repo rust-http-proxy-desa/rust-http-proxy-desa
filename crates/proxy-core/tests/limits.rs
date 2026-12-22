@@ -1,7 +1,7 @@
 mod common;
 
 use common::{spawn_upstream, TestProxy};
-use proxy_core::api::{Event, WarningKind};
+use proxy_core::api::{Event, NotStoredReason, SaveOutcome, WarningKind};
 use proxy_core::Mode;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -31,6 +31,14 @@ async fn a_body_over_the_limit_is_forwarded_but_not_stored() {
         )
     });
     assert!(proxy.stored_files().is_empty());
+    // The reason travels in the traffic entry (spec 004, FR-007).
+    let Event::Traffic(entry) = proxy.wait_for(|e| matches!(e, Event::Traffic(_))) else {
+        unreachable!()
+    };
+    assert_eq!(
+        entry.save,
+        SaveOutcome::NotStored(NotStoredReason::TooLarge)
+    );
 
     let small = client.get(upstream.url("/big?n=500")).send().await.unwrap();
     assert_eq!(small.bytes().await.unwrap().len(), 500);

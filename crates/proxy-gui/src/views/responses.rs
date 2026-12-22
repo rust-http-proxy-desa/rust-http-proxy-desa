@@ -6,6 +6,7 @@ use proxy_core::api::Command;
 use crate::editor::EditorState;
 use crate::state::{AppState, Navigation};
 use crate::theme;
+use crate::tree::{group_by_destination, group_title};
 
 /// Draws the list of stored responses; returns the commands triggered.
 pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
@@ -19,21 +20,36 @@ pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                     egui::RichText::new("No hay respuestas guardadas en este conjunto.").weak(),
                 );
             }
-            for response in &state.responses {
-                ui.horizontal(|ui| {
-                    let selected = state.selected.as_deref() == Some(response.key.as_str());
-                    let mut text =
-                        format!("{} {} {}", response.method, response.url, response.status);
-                    if response.has_override {
-                        text.push_str("  [editada]");
-                    }
-                    if ui.selectable_label(selected, text).clicked() {
-                        clicked = Some(response.key.clone());
-                    }
-                    if response.url_warning {
-                        ui.colored_label(theme::WARNING, "⚠").on_hover_text(
-                            "La dirección guardada tiene parámetros que parecen secretos",
-                        );
+            // One fold per destination, with the routes stored for it inside.
+            let groups = group_by_destination(state.responses.iter().map(|r| (r.url.as_str(), r)));
+            for group in &groups {
+                egui::CollapsingHeader::new(
+                    egui::RichText::new(group_title(group.destination, group.items.len())).strong(),
+                )
+                .id_salt(("responses", group.destination))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for (route, response) in &group.items {
+                        ui.horizontal(|ui| {
+                            let selected = state.selected.as_deref() == Some(response.key.as_str());
+                            let mut text =
+                                format!("{} {} {}", response.method, route, response.status);
+                            if response.has_override {
+                                text.push_str("  [editada]");
+                            }
+                            if ui
+                                .selectable_label(selected, text)
+                                .on_hover_text(&response.url)
+                                .clicked()
+                            {
+                                clicked = Some(response.key.clone());
+                            }
+                            if response.url_warning {
+                                ui.colored_label(theme::WARNING, "⚠").on_hover_text(
+                                    "La dirección guardada tiene parámetros que parecen secretos",
+                                );
+                            }
+                        });
                     }
                 });
             }

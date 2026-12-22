@@ -11,7 +11,7 @@ use hyper::Method;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use crate::api::{Emitter, Event, Source, TrafficEntry, WarningKind};
+use crate::api::{Emitter, Event, NotStoredReason, SaveOutcome, Source, TrafficEntry, WarningKind};
 use crate::error::CoreError;
 use crate::headers;
 use crate::inspector::{Exchange, Inspector, Message};
@@ -137,6 +137,7 @@ fn inspect(
         request_sha256: origin.body_sha256,
         verify_tls: origin.verify_tls,
         via_target: origin.via_target,
+        save: entry.save,
     });
 }
 
@@ -166,6 +167,7 @@ pub(crate) fn emit_local_error(
         key: None,
         url_warning: false,
         at: now(),
+        save: SaveOutcome::NotRecording,
     };
     // The body was not read, and only relative requests get here, so a target
     // was looked for.
@@ -218,7 +220,8 @@ pub(crate) async fn handle_traced(shared: &Shared, request: ProxyRequest) -> (Pr
     let body_sha256 = sha256_hex(&request.body);
     let key = RequestKey::from_body_hash(request.method.as_str(), &request.url, &body_sha256);
     let url_warning = secrets::url_looks_secret(&request.url);
-    let (response, source) = resolve(shared, mode, &request, &key, &body_sha256, url_warning).await;
+    let (response, source, save) =
+        resolve(shared, mode, &request, &key, &body_sha256, url_warning).await;
     let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
     let entry = TrafficEntry {
         id,
@@ -230,6 +233,7 @@ pub(crate) async fn handle_traced(shared: &Shared, request: ProxyRequest) -> (Pr
         key: Some(key.to_string()),
         url_warning,
         at: now(),
+        save,
     };
     inspect(
         shared,
@@ -253,13 +257,20 @@ async fn resolve(
     key: &RequestKey,
     body_sha256: &str,
     url_warning: bool,
-) -> (ProxyResponse, Source) {
+) -> (ProxyResponse, Source, SaveOutcome) {
     match mode {
         Mode::Record => record(shared, request, key, body_sha256, url_warning).await,
-        Mode::ReplayOnly => replay(shared, key),
-        Mode::CacheFallback => fallback(shared, request, key).await,
-        Mode::Passthrough => forward(shared, request).await,
+        Mode::ReplayOnly => not_recording(replay(shared, key)),
+        Mode::CacheFallback => not_recording(fallback(shared, request, key).await),
+        Mode::Passthrough => not_recording(forward(shared, request).await),
     }
+}
+
+/// The answer of a mode that never writes to the cache.
+fn not_recording(
+    (response, source): (ProxyResponse, Source),
+) -> (ProxyResponse, Source, SaveOutcome) {
+    (response, source, SaveOutcome::NotRecording)
 }
 
 async fn send_upstream(
@@ -345,15 +356,25 @@ async fn record(
     key: &RequestKey,
     body_sha256: &str,
     url_warning: bool,
-) -> (ProxyResponse, Source) {
+) -> (ProxyResponse, Source, SaveOutcome) {
+    // An edit or a recording answers without touching the network (spec 004,
+    // FR-005). A file that cannot be read counts as missing, as in the other
+    // modes, and the server's answer replaces it below.
+    if let Some((response, source)) = served_from_cache(shared, key) {
+        return (response, source, SaveOutcome::AlreadyStored);
+    }
     let upstream = match send_upstream(shared, request).await {
         Ok(response) => response,
-        Err(e) => return network_error(shared, request, &e),
+        Err(e) => {
+            let (response, source) = network_error(shared, request, &e);
+            let save = SaveOutcome::NotStored(NotStoredReason::NoResponse);
+            return (response, source, save);
+        }
     };
-    if headers::request_has_credentials(&request.headers) {
-        // Principle II: the response to an authenticated request is never cached.
-        tracing::debug!("not storing the response to a request carrying credentials");
-    } else if upstream.body.len() > shared.max_body_bytes {
+    // Whatever the request carried, its response is stored: the file keeps only
+    // the identity of the request (method, URL, body hash) and the permitted
+    // headers of the response, never a credential (constitution, principle II).
+    let save = if upstream.body.len() > shared.max_body_bytes {
         shared.emitter.warn(
             WarningKind::BodyTooLarge,
             format!(
@@ -361,23 +382,28 @@ async fn record(
                 request.url
             ),
         );
+        SaveOutcome::NotStored(NotStoredReason::TooLarge)
     } else if let Err(e) = store_response(shared, request, key, body_sha256, &upstream, url_warning)
     {
         shared.emitter.warn(
             WarningKind::CommandFailed,
             format!("could not store response: {e}"),
         );
-    } else if url_warning {
-        let names = secrets::secret_parameter_names(&request.url).join(", ");
-        shared.emitter.warn(
-            WarningKind::UrlLooksSecret,
-            format!(
-                "{} was stored with parameters that look like secrets: {names}",
-                request.url
-            ),
-        );
-    }
-    (from_upstream(upstream), Source::Network)
+        SaveOutcome::NotStored(NotStoredReason::WriteFailed)
+    } else {
+        if url_warning {
+            let names = secrets::secret_parameter_names(&request.url).join(", ");
+            shared.emitter.warn(
+                WarningKind::UrlLooksSecret,
+                format!(
+                    "{} was stored with parameters that look like secrets: {names}",
+                    request.url
+                ),
+            );
+        }
+        SaveOutcome::Stored
+    };
+    (from_upstream(upstream), Source::Network, save)
 }
 
 fn store_response(

@@ -1,5 +1,8 @@
 use bytes::Bytes;
-use proxy_core::api::{Command, Event, ResponseSummary, Source, TrafficEntry, WarningKind};
+use proxy_core::api::{
+    Command, Event, NotStoredReason, ResponseSummary, SaveOutcome, Source, TrafficEntry,
+    WarningKind,
+};
 use proxy_core::inspector::{Exchange, Message};
 use proxy_core::resend::{ResendBody, ResendError, ResendRequest};
 use proxy_core::store::{ResponseData, StoredResponse};
@@ -20,6 +23,7 @@ fn traffic(url: &str, source: Source, status: u16, mode: Mode) -> TrafficEntry {
         key: None,
         url_warning: false,
         at: "2026-12-18T10:00:00Z".into(),
+        save: SaveOutcome::NotRecording,
     }
 }
 
@@ -90,22 +94,30 @@ fn traffic_is_listed_filtered_and_bounded() {
 }
 
 #[test]
-fn recording_refreshes_the_responses_list() {
+fn the_responses_list_is_refreshed_only_when_something_was_stored() {
     let mut state = AppState::new(Mode::Record);
-    let commands = state.apply(Event::Traffic(traffic(
-        "http://a/x",
-        Source::Network,
-        200,
-        Mode::Record,
-    )));
+    let with = |save| TrafficEntry {
+        save,
+        ..traffic("http://a/x", Source::Network, 200, Mode::Record)
+    };
+
+    let commands = state.apply(Event::Traffic(with(SaveOutcome::Stored)));
     assert!(matches!(commands.as_slice(), [Command::ListResponses]));
-    let commands = state.apply(Event::Traffic(traffic(
-        "http://a/x",
-        Source::Cache,
-        200,
-        Mode::ReplayOnly,
-    )));
-    assert!(commands.is_empty());
+
+    // Nothing changed on disk in any of these (spec 004, FR-002).
+    for save in [
+        SaveOutcome::AlreadyStored,
+        SaveOutcome::NotStored(NotStoredReason::TooLarge),
+        SaveOutcome::NotStored(NotStoredReason::WriteFailed),
+        SaveOutcome::NotStored(NotStoredReason::NoResponse),
+        SaveOutcome::NotRecording,
+    ] {
+        let commands = state.apply(Event::Traffic(with(save)));
+        assert!(
+            commands.is_empty(),
+            "{save:?} must not refresh: {commands:?}"
+        );
+    }
 }
 
 #[test]
@@ -221,6 +233,7 @@ fn exchange(id: u64, key: Option<&str>) -> Exchange {
         request_sha256: "0".repeat(64),
         verify_tls: true,
         via_target: false,
+        save: SaveOutcome::NotRecording,
     }
 }
 

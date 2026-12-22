@@ -8,10 +8,11 @@ use proxy_core::resend::ResendRequest;
 use proxy_core::store::StoredResponse;
 
 use super::body;
-use super::{source_color, source_label};
+use super::{source_color, source_label, tone_color};
 pub use crate::body_text::size_text;
 use crate::body_text::{editor_kind, BodyKind};
 use crate::exchange_edit::{request_blocked, response_blocked, BodyEdit, Drafts};
+use crate::saved_note::saved_note;
 use crate::state::{AppState, ExchangeView, Inspected, Navigation};
 use crate::theme;
 
@@ -205,6 +206,9 @@ fn show_ready(ui: &mut egui::Ui, context: &mut Context<'_>) {
             source_label(exchange.source),
             source_color(exchange.source),
         );
+        if let Some(note) = saved_note(exchange.mode, exchange.source, exchange.save) {
+            theme::badge(ui, note.text, tone_color(ui, note.tone)).on_hover_text(note.hover);
+        }
         if context.resent {
             theme::badge(ui, "reenviada", theme::ACCENT);
         }

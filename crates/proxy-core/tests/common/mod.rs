@@ -141,6 +141,10 @@ async fn respond(
         "/missing" => Response::builder()
             .status(404)
             .body(Full::new(Bytes::from_static(b"nope"))),
+        // A server error, to check that every status is stored and served alike.
+        "/boom" => Response::builder()
+            .status(500)
+            .body(Full::new(Bytes::from_static(b"boom"))),
         // A server with its own, different idea of CORS.
         "/cors" => builder
             .header("content-type", "text/plain")
@@ -282,6 +286,14 @@ pub struct Resent {
     pub from: u64,
     pub id: u64,
     pub events: Vec<Event>,
+}
+
+/// The next traffic entry the core emits.
+pub fn next_entry(proxy: &TestProxy) -> TrafficEntry {
+    match proxy.wait_for(|e| matches!(e, Event::Traffic(_))) {
+        Event::Traffic(entry) => entry,
+        _ => unreachable!(),
+    }
 }
 
 /// A running core with temporary directories.

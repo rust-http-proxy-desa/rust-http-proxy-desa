@@ -1,7 +1,7 @@
 //! Bounds of the inspector and how a body is turned into text.
 
 use bytes::Bytes;
-use proxy_core::api::Source;
+use proxy_core::api::{SaveOutcome, Source};
 use proxy_core::inspector::{BodyNote, Exchange, Inspector, Message, REDACTED};
 use proxy_core::Mode;
 
@@ -20,6 +20,7 @@ fn exchange(id: u64, response_body: &'static str) -> Exchange {
         request_sha256: String::new(),
         verify_tls: true,
         via_target: false,
+        save: SaveOutcome::NotRecording,
     }
 }
 

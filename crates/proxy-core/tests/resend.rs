@@ -401,7 +401,9 @@ async fn secret_headers_are_sent_but_never_kept_or_reported() {
     let original = first_entry(&proxy);
     let files_before = proxy.stored_files().len();
 
-    let mut resend = request(original.id, "GET", &upstream.url("/json"));
+    // Another address than the one the app recorded: a repeated request would
+    // be answered from the stored response and never reach the server.
+    let mut resend = request(original.id, "GET", &upstream.url("/json?with=credentials"));
     resend.headers = vec![
         pair("Authorization", "Bearer topsecret-123"),
         pair("Cookie", "sid=topsecret-456"),
@@ -421,8 +423,8 @@ async fn secret_headers_are_sent_but_never_kept_or_reported() {
 
     assert_eq!(
         proxy.stored_files().len(),
-        files_before,
-        "a request with credentials is not recorded"
+        files_before + 1,
+        "its response is stored too, without the secrets"
     );
     for (path, text) in proxy.stored_files() {
         assert!(!text.contains("topsecret"), "{}", path.display());

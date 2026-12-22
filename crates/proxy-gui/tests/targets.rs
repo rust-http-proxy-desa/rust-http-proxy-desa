@@ -1,6 +1,6 @@
 //! State rules for targets (specs/002-upstream-targets, user story 3).
 
-use proxy_core::api::{Command, Event, Source, TrafficEntry};
+use proxy_core::api::{Command, Event, SaveOutcome, Source, TrafficEntry};
 use proxy_core::targets::{Target, TargetError};
 use proxy_core::Mode;
 use proxy_gui::state::{app_address, describe_target_error, AppState, Severity};
@@ -24,6 +24,7 @@ fn traffic(url: &str, status: u16) -> TrafficEntry {
         key: None,
         url_warning: false,
         at: "2026-12-21T10:00:00Z".into(),
+        save: SaveOutcome::NotRecording,
     }
 }
 

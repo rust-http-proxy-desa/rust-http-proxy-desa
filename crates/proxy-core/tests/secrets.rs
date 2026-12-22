@@ -65,7 +65,7 @@ async fn set_cookie_is_never_stored_nor_replayed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn requests_with_credentials_are_forwarded_but_their_responses_are_not_stored() {
+async fn requests_with_credentials_are_forwarded_and_their_responses_are_stored_without_secrets() {
     let upstream = spawn_upstream().await;
     let proxy = TestProxy::start(Mode::Record);
     let client = proxy.client();
@@ -90,16 +90,18 @@ async fn requests_with_credentials_are_forwarded_but_their_responses_are_not_sto
             );
         }
     }
-    // Nothing was written for any of them.
-    assert!(
-        proxy.stored_files().is_empty(),
-        "{:?}",
-        proxy.stored_files()
-    );
+    // One file per request, and none of them keeps a credential.
+    assert_eq!(proxy.stored_files().len(), 3, "{:?}", proxy.stored_files());
+    assert_no_secrets_on_disk(&proxy);
 
+    // Without the credentials, the stored response is served all the same.
     proxy.set_mode(Mode::ReplayOnly);
-    let miss = client.get(upstream.url("/a")).send().await.unwrap();
-    assert_eq!(miss.status(), 504);
+    for path in ["/a", "/b", "/c"] {
+        let hit = client.get(upstream.url(path)).send().await.unwrap();
+        assert_eq!(hit.status(), 200, "{path}");
+        assert_eq!(hit.headers()["x-proxy-cache"], "HIT", "{path}");
+        assert!(!hit.headers().contains_key("set-cookie"), "{path}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

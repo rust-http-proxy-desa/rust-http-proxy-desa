@@ -26,7 +26,7 @@ fn stored_responses(proxy: &TestProxy) -> Vec<(std::path::PathBuf, String)> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn credentials_are_forwarded_but_the_response_is_not_stored() {
+async fn credentials_are_forwarded_and_the_response_is_stored_without_them() {
     let upstream = spawn_upstream().await;
     let proxy = TestProxy::start(Mode::Record);
     root_target(&proxy, &upstream);
@@ -44,11 +44,24 @@ async fn credentials_are_forwarded_but_the_response_is_not_stored() {
     assert!(seen.iter().any(|(n, v)| n == "cookie" && v == "sid=abc"));
     assert!(seen.iter().any(|(n, _)| n == "authorization"));
 
-    assert!(stored_responses(&proxy).is_empty(), "nothing was stored");
+    assert_eq!(stored_responses(&proxy).len(), 1, "the response was stored");
     for (path, text) in proxy.stored_files() {
         assert!(!text.contains("top-secret"), "{}", path.display());
         assert!(!text.contains("sid=abc"), "{}", path.display());
     }
+
+    // The same request without credentials gets the stored response, and the
+    // server is not asked again.
+    proxy.set_mode(Mode::ReplayOnly);
+    let hit = proxy
+        .plain_client()
+        .get(format!("{}/json", proxy.base_url()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hit.status(), 200);
+    assert_eq!(hit.headers()["x-proxy-cache"], "HIT");
+    assert_eq!(upstream.hits(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

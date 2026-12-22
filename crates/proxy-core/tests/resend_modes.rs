@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use bytes::Bytes;
 use common::{spawn_upstream, FakeUpstream, TestProxy};
-use proxy_core::api::{Command, Event, Source, TrafficEntry};
+use proxy_core::api::{Command, Event, SaveOutcome, Source, TrafficEntry};
 use proxy_core::inspector::Exchange;
 use proxy_core::resend::{ResendBody, ResendRequest};
 use proxy_core::store::ResponseData;
@@ -87,23 +87,24 @@ fn edit(proxy: &TestProxy, from: &Exchange, body: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn record_replaces_the_response_when_only_a_header_changed() {
+async fn record_serves_the_stored_response_when_only_a_header_changed() {
     let upstream = spawn_upstream().await;
     let proxy = TestProxy::start(Mode::Record);
     let entry = from_the_app(&proxy, &upstream, r#"{"a":1}"#).await;
     let original = proxy.exchange(entry.id).unwrap();
     assert_eq!(files(&proxy, "responses").len(), 1);
+    let hits = upstream.hits();
 
     let mut request = the_same(&original, &upstream.url("/items"));
     request.headers.push(pair("x-try", "2"));
     let resent = proxy.resend_and_collect(request);
-    assert_eq!(resent.entry.source, Source::Network);
-    assert_eq!(
-        files(&proxy, "responses").len(),
-        1,
-        "same method, address and body: the response is replaced"
-    );
+    // Same method, address and body: the stored response answers, and the
+    // server is not asked (spec 004; use Passthrough to reach it).
+    assert_eq!(resent.entry.source, Source::Cache);
+    assert_eq!(resent.entry.save, SaveOutcome::AlreadyStored);
     assert_eq!(resent.entry.key, entry.key);
+    assert_eq!(files(&proxy, "responses").len(), 1);
+    assert_eq!(upstream.hits(), hits);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -117,6 +118,7 @@ async fn record_stores_another_response_when_the_body_changed() {
     request.body = ResendBody::Edited(r#"{"a":2}"#.into());
     let resent = proxy.resend_and_collect(request);
     assert_eq!(files(&proxy, "responses").len(), 2);
+    assert_eq!(resent.entry.save, SaveOutcome::Stored);
     assert_ne!(resent.entry.key, entry.key, "another body, another request");
 }
 
@@ -129,9 +131,13 @@ async fn record_keeps_an_existing_edition_and_it_still_wins_later() {
     edit(&proxy, &original, "edited");
     assert_eq!(files(&proxy, "overrides").len(), 1);
 
+    let hits = upstream.hits();
+
     let mut request = the_same(&original, &upstream.url("/items"));
     request.headers.push(pair("x-try", "2"));
-    proxy.resend_and_collect(request.clone());
+    let resent = proxy.resend_and_collect(request.clone());
+    assert_eq!(resent.entry.source, Source::Override);
+    assert_eq!(upstream.hits(), hits, "the edition answers, not the server");
     assert_eq!(files(&proxy, "overrides").len(), 1, "the edition stays");
 
     proxy.set_mode(Mode::ReplayOnly);
@@ -231,6 +237,7 @@ async fn a_resend_behaves_like_the_same_request_from_the_app() {
         assert_eq!(resent.entry.source, app.source, "{mode:?}");
         assert_eq!(resent.entry.status, app.status, "{mode:?}");
         assert_eq!(resent.entry.mode, app.mode, "{mode:?}");
+        assert_eq!(resent.entry.save, app.save, "{mode:?}");
         assert_eq!(resent.entry.key, app.key, "{mode:?}");
         assert_eq!(
             resent_exchange.response.body, app_exchange.response.body,

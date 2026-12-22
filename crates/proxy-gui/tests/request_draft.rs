@@ -4,7 +4,7 @@
 use std::io::Write;
 
 use bytes::Bytes;
-use proxy_core::api::{Command, Event, Source};
+use proxy_core::api::{Command, Event, SaveOutcome, Source};
 use proxy_core::inspector::{Exchange, Message, RETAINED_BODY_BYTES};
 use proxy_core::resend::ResendBody;
 use proxy_core::Mode;
@@ -40,6 +40,7 @@ fn exchange(id: u64, key: Option<&str>, headers: &[(&str, &str)], body: &[u8]) -
         request_sha256: "0".repeat(64),
         verify_tls: true,
         via_target: false,
+        save: SaveOutcome::NotRecording,
     }
 }
 

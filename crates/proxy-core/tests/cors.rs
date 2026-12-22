@@ -195,6 +195,29 @@ async fn it_also_works_without_network_from_the_cache() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stored_response_served_in_record_mode_carries_the_origin_of_the_caller() {
+    let upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Record);
+    root_target(&proxy, &upstream);
+    let client = proxy.plain_client();
+    let ask = || {
+        client
+            .get(url(&proxy, "/json"))
+            .header("origin", SPA)
+            .send()
+    };
+    ask().await.unwrap();
+
+    let stored = ask().await.unwrap();
+    assert_eq!(stored.headers()["x-proxy-cache"], "HIT");
+    assert_eq!(
+        header(&stored, "access-control-allow-origin").as_deref(),
+        Some(SPA)
+    );
+    assert_eq!(upstream.hits(), 1, "the second one never left the proxy");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_cors_headers_of_the_server_are_replaced_not_added_to() {
     let upstream = spawn_upstream().await;
     let proxy = TestProxy::start(Mode::Passthrough);
