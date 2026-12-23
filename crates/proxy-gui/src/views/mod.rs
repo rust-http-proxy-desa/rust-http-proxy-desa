@@ -7,13 +7,51 @@ pub mod exchange;
 pub mod mode_bar;
 pub mod responses;
 pub mod sets;
+pub mod settings;
 pub mod status;
 pub mod targets;
 pub mod traffic;
 
+use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{RichText, TextStyle, Ui};
 use proxy_core::api::Source;
 
 use crate::saved_note::Tone;
+use crate::tree::group_name;
+
+/// The method of a request, coloured by kind and padded to a fixed width so
+/// the routes under it line up in a column.
+pub fn method_text(method: &str) -> RichText {
+    RichText::new(format!("{method:<6}"))
+        .monospace()
+        .strong()
+        .color(crate::theme::method_color(method))
+}
+
+/// The header of a destination: its address in code font and, apart and
+/// dimmer, how many entries it holds.
+pub fn destination_header(ui: &Ui, destination: &str, count: usize) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.append(
+        group_name(destination),
+        0.0,
+        TextFormat {
+            font_id: TextStyle::Monospace.resolve(ui.style()),
+            color: ui.visuals().strong_text_color(),
+            ..Default::default()
+        },
+    );
+    job.append(
+        &format!(" ({count})"),
+        0.0,
+        TextFormat {
+            font_id: TextStyle::Body.resolve(ui.style()),
+            color: ui.visuals().weak_text_color(),
+            ..Default::default()
+        },
+    );
+    job
+}
 
 /// Colour used to mark where a response came from.
 pub fn source_color(source: Source) -> eframe::egui::Color32 {

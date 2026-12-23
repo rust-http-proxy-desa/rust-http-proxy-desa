@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use proxy_core::api::{Event, WarningKind};
+use proxy_core::snippets::{self, Caveat, Shell, SnippetError, Tool};
 use proxy_core::store::sets::is_valid_set_name;
 use proxy_core::store::{Kind, Store};
 use proxy_core::tls::LocalCa;
@@ -17,7 +18,7 @@ const EXIT_START_FAILED: u8 = 2;
 #[derive(Parser)]
 #[command(
     name = "proxy-cli",
-    version,
+    version = proxy_core::VERSION,
     about = "Local caching HTTP proxy (listens on 127.0.0.1 only)"
 )]
 struct Cli {
@@ -69,6 +70,21 @@ struct RunArgs {
 enum CaAction {
     /// Write the public CA certificate (PEM) to a file
     Export { path: PathBuf },
+    /// Print snippets that make Node, curl and Python use the proxy and trust its CA
+    Env {
+        /// Port the proxy listens on
+        #[arg(long, default_value_t = proxy_core::config::DEFAULT_PORT)]
+        port: u16,
+        /// Syntax of the snippets [default: powershell on Windows, posix elsewhere]
+        #[arg(long, value_enum)]
+        shell: Option<ShellArg>,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ShellArg {
+    Posix,
+    Powershell,
 }
 
 #[derive(Subcommand)]
@@ -102,9 +118,7 @@ fn main() -> ExitCode {
         .unwrap_or_else(proxy_core::config::default_config_dir);
     match cli.command {
         Cmd::Run(args) => run(args, data_dir, config_dir),
-        Cmd::Ca {
-            action: CaAction::Export { path },
-        } => ca_export(&config_dir, &path),
+        Cmd::Ca { action } => ca(action, &config_dir),
         Cmd::Sets { action } => sets(action, &data_dir),
         Cmd::Responses {
             action: ResponsesAction::List { set },
@@ -192,6 +206,87 @@ fn print_event(event: &Event) {
             eprintln!("warning ({label}): {message}");
         }
         _ => {}
+    }
+}
+
+fn ca(action: CaAction, config_dir: &std::path::Path) -> ExitCode {
+    match action {
+        CaAction::Export { path } => ca_export(config_dir, &path),
+        CaAction::Env { port, shell } => {
+            let shell = match shell {
+                Some(ShellArg::Posix) => Shell::Posix,
+                Some(ShellArg::Powershell) => Shell::PowerShell,
+                None => Shell::current(),
+            };
+            ca_env(config_dir, port, shell)
+        }
+    }
+}
+
+/// Prints the snippets to paste in the terminal of the app, each one with its
+/// title, scope and caveats as comments. It runs nothing and never mentions
+/// the private key.
+fn ca_env(config_dir: &std::path::Path, port: u16, shell: Shell) -> ExitCode {
+    let ca = match LocalCa::load_or_create(config_dir) {
+        Ok(ca) => ca,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(EXIT_START_FAILED);
+        }
+    };
+    let snippets = match snippets::generate(shell, ca.cert_path(), port) {
+        Ok(snippets) => snippets,
+        Err(SnippetError::UnsupportedPath) => {
+            eprintln!(
+                "error: the certificate path cannot be pasted safely in a shell; \
+                 use `proxy-cli ca export <file>` and use the copy"
+            );
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    let blocks: Vec<String> = snippets
+        .iter()
+        .map(|snippet| {
+            let mut lines = vec![
+                format!("# {}", snippet_title(snippet.tool)),
+                "# Affects this terminal only. Paste it in your app's terminal, not in the one \
+                 running the proxy."
+                    .to_string(),
+            ];
+            lines.extend(
+                snippet
+                    .caveats
+                    .iter()
+                    .map(|caveat| format!("# {}", caveat_note(*caveat))),
+            );
+            lines.push(snippet.text.clone());
+            lines.join("\n")
+        })
+        .collect();
+    println!("{}", blocks.join("\n\n"));
+    ExitCode::SUCCESS
+}
+
+fn snippet_title(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Node => "Node",
+        Tool::Curl => "curl",
+        Tool::Python => "Python (requests)",
+        Tool::ProxyVariables => "Proxy variables",
+    }
+}
+
+fn caveat_note(caveat: Caveat) -> &'static str {
+    match caveat {
+        Caveat::NodeVersion => {
+            "Needs Node 22.21 or 24.5+: older versions ignore these variables and bypass the proxy."
+        }
+        Caveat::ReplacesTrustList => {
+            "Replaces (does not extend) the trusted authorities for that command or terminal."
+        }
+        Caveat::NoRevokeCheck => {
+            "Skips revocation checking for this call: the local certificate has no revocation server."
+        }
     }
 }
 

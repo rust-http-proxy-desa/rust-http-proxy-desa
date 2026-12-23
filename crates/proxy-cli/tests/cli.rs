@@ -154,3 +154,148 @@ fn ca_export_writes_only_the_public_certificate_and_is_stable() {
     let bad = dir.path().join("missing-dir/ca.pem");
     assert_eq!(run(&bad).0, 2);
 }
+
+/// `proxy-cli --config-dir <dir> ca env <extra…>`.
+fn ca_env(config: &std::path::Path, extra: &[&str]) -> (i32, String, String) {
+    let mut args = vec!["--config-dir", config.to_str().unwrap(), "ca", "env"];
+    args.extend_from_slice(extra);
+    output(&args)
+}
+
+#[test]
+fn ca_env_prints_the_four_snippets_with_the_port_and_the_config_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, stdout, _) = ca_env(dir.path(), &["--port", "9090"]);
+    assert_eq!(code, 0);
+    for title in [
+        "# Node",
+        "# curl",
+        "# Python (requests)",
+        "# Proxy variables",
+    ] {
+        assert!(stdout.contains(title), "no {title:?} in:\n{stdout}");
+    }
+    assert!(
+        stdout.contains("HTTPS_PROXY=http://127.0.0.1:9090"),
+        "{stdout}"
+    );
+    let cert = dir.path().join("ca").join("ca-cert.pem");
+    assert!(
+        stdout.contains(&format!("NODE_EXTRA_CA_CERTS='{}'", cert.display())),
+        "{stdout}"
+    );
+    assert!(stdout.contains("NODE_USE_ENV_PROXY=1"), "{stdout}");
+}
+
+#[test]
+fn ca_env_uses_8080_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, stdout, _) = ca_env(dir.path(), &[]);
+    assert_eq!(code, 0);
+    assert!(
+        stdout.contains("HTTPS_PROXY=http://127.0.0.1:8080"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn ca_env_can_write_powershell() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, stdout, _) = ca_env(dir.path(), &["--shell", "powershell"]);
+    assert_eq!(code, 0);
+    for expected in ["$env:NODE_EXTRA_CA_CERTS", "curl.exe", "--ssl-no-revoke"] {
+        assert!(stdout.contains(expected), "no {expected:?} in:\n{stdout}");
+    }
+    assert!(!stdout.contains("export "), "{stdout}");
+
+    let (code, stdout, _) = ca_env(dir.path(), &["--shell", "posix"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("export "), "{stdout}");
+    assert!(!stdout.contains("$env:"), "{stdout}");
+}
+
+#[test]
+fn ca_env_rejects_an_unknown_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, stdout, _) = ca_env(dir.path(), &["--shell", "fish"]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty(), "nothing is printed on a usage error");
+}
+
+#[test]
+fn ca_env_never_prints_the_private_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, stdout, stderr) = ca_env(dir.path(), &[]);
+    assert_eq!(code, 0);
+    let key = std::fs::read_to_string(dir.path().join("ca").join("ca-key.pem")).unwrap();
+    assert!(key.contains("PRIVATE KEY"));
+    for text in [&stdout, &stderr] {
+        assert!(!text.contains("ca-key"), "{text}");
+        assert!(!text.contains("PRIVATE KEY"), "{text}");
+        assert!(!text.contains(key.trim()), "{text}");
+    }
+}
+
+#[test]
+fn ca_env_creates_the_ca_like_export_does() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!dir.path().join("ca").exists());
+    let (code, _, _) = ca_env(dir.path(), &[]);
+    assert_eq!(code, 0);
+    assert!(dir.path().join("ca").join("ca-cert.pem").is_file());
+}
+
+#[test]
+fn ca_env_notes_are_comments_in_english() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, stdout, _) = ca_env(dir.path(), &[]);
+    let scope: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.contains("Affects this terminal only"))
+        .collect();
+    assert_eq!(scope.len(), 4, "one scope line per snippet:\n{stdout}");
+    assert!(scope.iter().all(|line| line.starts_with("# ")), "{scope:?}");
+    assert!(stdout.contains("# Needs Node 22.21 or 24.5+"), "{stdout}");
+    assert_eq!(stdout.matches("# Replaces (does not extend)").count(), 2);
+    assert!(
+        !stdout.contains("revocation"),
+        "that one is for PowerShell only"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_config_dir_with_a_space_and_a_quote_still_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("it's mine");
+    let (code, stdout, _) = ca_env(&config, &[]);
+    assert_eq!(code, 0);
+    // Only the first block: the curl one is a command, not a setting.
+    let node = stdout.split("\n\n").next().unwrap();
+    let script = format!("{node}\nprintf %s \"$NODE_EXTRA_CA_CERTS\"");
+    let out = Command::new("sh").args(["-c", &script]).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        config.join("ca").join("ca-cert.pem").to_str().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_config_dir_the_shell_cannot_quote_is_a_usage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("two\nlines");
+    let (code, stdout, stderr) = ca_env(&config, &[]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("ca export"), "{stderr}");
+}
+
+#[test]
+fn help_lists_ca_env() {
+    let (code, stdout, _) = output(&["ca", "--help"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("env"), "{stdout}");
+    assert!(stdout.contains("export"), "{stdout}");
+}

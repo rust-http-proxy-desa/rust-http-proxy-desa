@@ -1,6 +1,7 @@
 //! State of the interface and the rules to update it from core events.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use proxy_core::api::{
     Command, Event, ResponseSummary, SaveOutcome, Source, TrafficEntry, WarningKind,
@@ -9,7 +10,10 @@ use proxy_core::inspector::{BodyView, Exchange};
 use proxy_core::resend::{ResendError, ResendRequest};
 use proxy_core::store::StoredResponse;
 use proxy_core::targets::{Target, TargetError};
+use proxy_core::trust::Platform;
 use proxy_core::{Mode, StartError};
+
+use crate::ca_trust::TrustUi;
 
 /// Most traffic entries kept in memory.
 pub const MAX_TRAFFIC: usize = 1000;
@@ -153,6 +157,10 @@ pub struct AppState {
     pub resent: HashMap<u64, u64>,
     /// The entry the resend that is in flight was made from.
     pub pending_resend: Option<u64>,
+    /// Where the public certificate lives; the snippets quote it.
+    pub ca_cert_path: Option<PathBuf>,
+    /// What the certificate card remembers about the trust in the system.
+    pub trust: TrustUi,
 }
 
 /// Address the app must use to reach the proxy.
@@ -255,6 +263,8 @@ impl AppState {
             draft_events: Vec::new(),
             resent: HashMap::new(),
             pending_resend: None,
+            ca_cert_path: None,
+            trust: TrustUi::new(Platform::current()),
         }
     }
 
@@ -430,6 +440,7 @@ impl AppState {
                     Command::ListSets,
                     Command::ListResponses,
                     Command::ListTargets,
+                    Command::CaTrustStatus,
                 ]
             }
             Event::ModeChanged(mode) => {
@@ -507,6 +518,15 @@ impl AppState {
                     Severity::Info,
                     format!("Certificado exportado a {}", path.display()),
                 );
+                Vec::new()
+            }
+            Event::CaTrust(state) => {
+                self.trust.apply_state(state);
+                Vec::new()
+            }
+            Event::CaTrustOutcome { action, outcome } => {
+                let (severity, text) = self.trust.apply_outcome(action, outcome);
+                self.push_message(severity, text);
                 Vec::new()
             }
             Event::TargetsListed { set, targets } => {

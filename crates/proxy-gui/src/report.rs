@@ -7,6 +7,7 @@
 //! elsewhere.
 
 use std::any::Any;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -52,7 +53,7 @@ pub fn start_entry(exe: Option<&Path>, home: &Path) -> String {
     let backend = std::env::var("WGPU_BACKEND").unwrap_or_else(|_| "not set".to_string());
     format!(
         "proxy-gui {} started, pid {}, exe {exe}, home {}, WGPU_BACKEND {backend}",
-        env!("CARGO_PKG_VERSION"),
+        crate::VERSION,
         std::process::id(),
         home.display()
     )
@@ -150,9 +151,23 @@ pub fn install_panic_hook(log: PathBuf) {
     }));
 }
 
+/// Whether there is a graphical session to open a window in. Only Linux can
+/// lack one (a server or a container): macOS and Windows always have it.
+/// `get` reads an environment variable, so a test can say what it is.
+pub fn has_display(linux: bool, get: impl Fn(&str) -> Option<OsString>) -> bool {
+    let set = |name: &str| get(name).is_some_and(|value| !value.is_empty());
+    !linux || set("DISPLAY") || set("WAYLAND_DISPLAY")
+}
+
 /// What the error dialog says about `fatal`; `logged` is the outcome of
-/// writing it to `log`.
-pub fn dialog_text(fatal: &Fatal, log: &Path, logged: Result<(), &io::Error>) -> String {
+/// writing it to `log`, and `has_display` whether the system has a graphical
+/// session (see [`has_display`]).
+pub fn dialog_text(
+    fatal: &Fatal,
+    log: &Path,
+    logged: Result<(), &io::Error>,
+    has_display: bool,
+) -> String {
     let mut text = match fatal {
         Fatal::Window(error) => format!(
             "No se pudo abrir la ventana: {error}\n\n\
@@ -165,6 +180,12 @@ pub fn dialog_text(fatal: &Fatal, log: &Path, logged: Result<(), &io::Error>) ->
             format!("La aplicación se cerró por un error interno: {error}")
         }
     };
+    if matches!(fatal, Fatal::Window(_)) && !has_display {
+        text.push_str(
+            "\n\nNo hay una sesión gráfica (faltan DISPLAY y WAYLAND_DISPLAY). \
+             En un servidor o un contenedor usa proxy-cli.",
+        );
+    }
     match logged {
         Ok(()) => text.push_str(&format!(
             "\n\nEl detalle quedó guardado en:\n{}",
@@ -185,7 +206,8 @@ pub fn report(fatal: &Fatal, log: &Path) {
         Fatal::Panic(error) => format!("the app stopped after a panic: {error}"),
     };
     let logged = append(log, "fatal", &entry);
-    show(&dialog_text(fatal, log, logged.as_ref().copied()));
+    let display = has_display(cfg!(target_os = "linux"), |name| std::env::var_os(name));
+    show(&dialog_text(fatal, log, logged.as_ref().copied(), display));
 }
 
 #[cfg(windows)]

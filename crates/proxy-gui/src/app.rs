@@ -10,13 +10,8 @@ use crate::editor::EditorState;
 use crate::exchange_edit::{finish_resend, Drafts};
 use crate::state::{describe_start_error, AppState, Inspected, Screen};
 use crate::theme;
-use crate::views::sets::SetsPanel;
-use crate::views::status::CaPanel;
-use crate::views::targets::TargetsPanel;
-use crate::views::{exchange, mode_bar, responses, status, traffic};
-
-/// Widest the settings page grows; beyond that the margins do.
-const SETTINGS_WIDTH: f32 = 720.0;
+use crate::views::settings::SettingsPanels;
+use crate::views::{exchange, mode_bar, responses, settings, status, traffic};
 
 /// Default port when `PROXY_PORT` is not set.
 const DEFAULT_PORT: u16 = 8080;
@@ -28,11 +23,9 @@ pub struct ProxyApp {
     start_error: Option<String>,
     port_text: String,
     state: AppState,
-    sets_panel: SetsPanel,
-    targets_panel: TargetsPanel,
+    settings: SettingsPanels,
     editor: EditorState,
     drafts: Drafts,
-    ca_panel: CaPanel,
 }
 
 /// Frame of the top and bottom bars: raised over the page, no border.
@@ -67,11 +60,9 @@ impl ProxyApp {
             start_error: None,
             port_text: port.to_string(),
             state: AppState::new(Mode::Passthrough),
-            sets_panel: SetsPanel::default(),
-            targets_panel: TargetsPanel::default(),
+            settings: SettingsPanels::default(),
             editor: EditorState::default(),
             drafts: Drafts::default(),
-            ca_panel: CaPanel::default(),
         };
         app.start(port);
         app
@@ -89,6 +80,7 @@ impl ProxyApp {
         match Core::start(config, Some(notify)) {
             Ok(handle) => {
                 crate::report::note("core", &format!("listening on {}", handle.local_addr()));
+                self.state.ca_cert_path = Some(handle.ca_certificate_path());
                 self.handle = Some(handle);
                 self.start_error = None;
             }
@@ -201,56 +193,10 @@ impl ProxyApp {
         });
     }
 
-    /// Targets, cache sets and the HTTPS certificate: a centered page of cards.
+    /// Targets, cache sets and the HTTPS certificate, in columns.
     fn show_settings(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
         egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let available = ui.available_width();
-                    let width = available.min(SETTINGS_WIDTH);
-                    let side = ((available - width) / 2.0 - ui.spacing().item_spacing.x).max(0.0);
-                    ui.horizontal_top(|ui| {
-                        ui.add_space(side);
-                        ui.vertical(|ui| {
-                            ui.set_width(width);
-                            ui.add_space(8.0);
-                            ui.heading("Configuración");
-                            ui.label(
-                                egui::RichText::new(
-                                    "Adónde va el proxy, dónde guarda y cómo habla HTTPS.",
-                                )
-                                .weak(),
-                            );
-                            ui.add_space(8.0);
-                            theme::card(ui, |ui| {
-                                theme::card_title(
-                                    ui,
-                                    "Destinos",
-                                    "A qué servidor reenvía el proxy las peticiones de tu app.",
-                                );
-                                commands.extend(self.targets_panel.show(ui, &self.state));
-                            });
-                            theme::card(ui, |ui| {
-                                theme::card_title(
-                                    ui,
-                                    "Conjuntos",
-                                    "Cada conjunto guarda sus propias respuestas y destinos.",
-                                );
-                                commands.extend(self.sets_panel.show(ui, &mut self.state));
-                            });
-                            theme::card(ui, |ui| {
-                                theme::card_title(
-                                    ui,
-                                    "Certificado HTTPS",
-                                    "Instálalo y confía en él para que la app acepte el HTTPS del proxy.",
-                                );
-                                commands.extend(self.ca_panel.show(ui));
-                            });
-                            ui.add_space(8.0);
-                        });
-                    });
-                });
+            commands.extend(settings::show(ui, &mut self.settings, &mut self.state));
         });
     }
 
@@ -290,7 +236,7 @@ impl eframe::App for ProxyApp {
                 if status::show_messages(ui, &self.state) {
                     self.state.messages.clear();
                 }
-                status::show_bar(ui, &self.state);
+                commands.extend(status::show_bar(ui, &mut self.state));
             });
         if let Some(message) = self.start_error.clone() {
             egui::CentralPanel::default().show(ui, |ui| self.show_start_error(ui, message));

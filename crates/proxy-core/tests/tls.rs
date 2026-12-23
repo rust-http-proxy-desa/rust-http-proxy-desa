@@ -24,6 +24,30 @@ fn the_ca_is_created_once_and_reused() {
 }
 
 #[test]
+fn the_handle_says_where_the_public_certificate_is() {
+    let proxy = TestProxy::start(Mode::Passthrough);
+    let path = proxy.handle.ca_certificate_path();
+    assert_eq!(
+        path,
+        proxy
+            .dir
+            .path()
+            .join("config")
+            .join("ca")
+            .join("ca-cert.pem")
+    );
+    assert!(path.is_file(), "the certificate file exists");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        proxy.handle.ca_certificate_pem()
+    );
+    assert!(
+        !path.to_string_lossy().contains("ca-key"),
+        "the path of the public certificate never points at the key"
+    );
+}
+
+#[test]
 fn concurrent_first_starts_share_one_consistent_ca() {
     // Two instances starting for the first time (CLI and GUI, or parallel
     // tests) must not each write their own key/certificate pair.

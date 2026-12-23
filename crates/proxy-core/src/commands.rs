@@ -1,5 +1,6 @@
 //! Execution of the commands sent by a client.
 
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ use crate::key::RequestKey;
 use crate::resend;
 use crate::store::{Kind, StoredResponse};
 use crate::targets::{Target, TargetError};
+use crate::trust::{self, Platform, Runner, TrustAction, TrustFailure, TrustOutcome, TrustState};
 
 fn fail(shared: &Shared, what: &str, error: &CoreError) {
     shared
@@ -279,6 +281,9 @@ pub(crate) fn handle_command(shared: &Arc<Shared>, command: Command) {
             Ok(()) => shared.emitter.emit(Event::CaExported { path }),
             Err(e) => fail(shared, "export certificate", &e),
         },
+        Command::CaTrustStatus => trust_status(shared),
+        Command::InstallCaTrust => trust_action(shared, TrustAction::Install, trust::install),
+        Command::RemoveCaTrust => trust_action(shared, TrustAction::Remove, trust::remove),
         Command::Resend(request) => resend::start(shared, *request),
         Command::ListTargets => emit_targets(shared),
         Command::SaveTarget {
@@ -288,4 +293,87 @@ pub(crate) fn handle_command(shared: &Arc<Shared>, command: Command) {
         Command::DeleteTarget(prefix) => delete_target(shared, &prefix),
         Command::Shutdown => {}
     }
+}
+
+/// Frees the "an install or removal is running" flag when dropped, even if the
+/// work panicked.
+struct BusyGuard(Arc<Shared>);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.trust_busy.store(false, Ordering::Release);
+    }
+}
+
+/// Asks the system whether the local CA is trusted. It only reads, so it does
+/// not use the busy flag, and it never makes the command loop wait.
+fn trust_status(shared: &Arc<Shared>) {
+    let shared = Arc::clone(shared);
+    tokio::spawn(async move {
+        let work = Arc::clone(&shared);
+        let state = tokio::task::spawn_blocking(move || {
+            trust::status(
+                work.trust_platform,
+                work.ca.cert_path(),
+                &*work.trust_runner,
+            )
+        })
+        .await
+        .unwrap_or_else(|_| TrustState::Unknown("the check stopped unexpectedly".into()));
+        shared.emitter.emit(Event::CaTrust(state));
+    });
+}
+
+/// Installs or removes the trust in the background, one operation at a time.
+/// The system may wait for the user for a long time, so the command loop only
+/// starts the work and goes back to its commands. The outcome is announced
+/// first and the state checked afterwards second.
+fn trust_action(
+    shared: &Arc<Shared>,
+    action: TrustAction,
+    run: fn(Platform, &Path, &dyn Runner) -> TrustOutcome,
+) {
+    if shared
+        .trust_busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        shared.emitter.emit(Event::CaTrustOutcome {
+            action,
+            outcome: TrustOutcome::Failed(TrustFailure::Busy),
+        });
+        return;
+    }
+    let guard = BusyGuard(Arc::clone(shared));
+    let shared = Arc::clone(shared);
+    tokio::spawn(async move {
+        let work = Arc::clone(&shared);
+        let done = tokio::task::spawn_blocking(move || {
+            let (platform, cert, runner) = (
+                work.trust_platform,
+                work.ca.cert_path(),
+                &*work.trust_runner,
+            );
+            let outcome = run(platform, cert, runner);
+            (outcome, trust::status(platform, cert, runner))
+        })
+        .await;
+        // Free the flag before telling anyone, so whoever hears the result can
+        // ask for another operation right away.
+        drop(guard);
+        match done {
+            Ok((outcome, state)) => {
+                shared
+                    .emitter
+                    .emit(Event::CaTrustOutcome { action, outcome });
+                shared.emitter.emit(Event::CaTrust(state));
+            }
+            Err(_) => shared.emitter.emit(Event::CaTrustOutcome {
+                action,
+                outcome: TrustOutcome::Failed(TrustFailure::Refused(
+                    "the operation stopped unexpectedly".into(),
+                )),
+            }),
+        }
+    });
 }

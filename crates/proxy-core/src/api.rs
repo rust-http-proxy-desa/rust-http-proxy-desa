@@ -9,6 +9,7 @@ use crate::mode::Mode;
 use crate::resend::{ResendError, ResendRequest};
 use crate::store::StoredResponse;
 use crate::targets::{Target, TargetError};
+use crate::trust::{TrustAction, TrustOutcome, TrustState};
 
 /// Where the response of a request came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,16 @@ pub enum Command {
     ExportCa {
         path: PathBuf,
     },
+    /// Asks whether the system trusts the local CA. Read-only; answered with
+    /// [`Event::CaTrust`].
+    CaTrustStatus,
+    /// Makes the system trust the local CA for the current user. Answered with
+    /// [`Event::CaTrustOutcome`] and then [`Event::CaTrust`]; it may wait for
+    /// the user to authorize it, and meanwhile the core keeps answering.
+    InstallCaTrust,
+    /// Takes the trust in the local CA away from the current user. Like
+    /// [`Command::InstallCaTrust`], and one at a time with it.
+    RemoveCaTrust,
     /// Lists the targets of the active set.
     ListTargets,
     /// Adds a target (`original_prefix: None`) or replaces the one whose prefix
@@ -172,6 +183,14 @@ pub enum Event {
     },
     CaExported {
         path: PathBuf,
+    },
+    /// Whether the system trusts the local CA.
+    CaTrust(TrustState),
+    /// How an install or removal ended. It comes **before** the [`Event::CaTrust`]
+    /// that carries the state checked afterwards.
+    CaTrustOutcome {
+        action: TrustAction,
+        outcome: TrustOutcome,
     },
     /// Targets of `set` (the active one), sorted by prefix.
     TargetsListed {

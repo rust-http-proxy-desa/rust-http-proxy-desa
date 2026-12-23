@@ -6,6 +6,7 @@ use proxy_core::api::{
 use proxy_core::inspector::{Exchange, Message};
 use proxy_core::resend::{ResendBody, ResendError, ResendRequest};
 use proxy_core::store::{ResponseData, StoredResponse};
+use proxy_core::trust::{Platform, TrustAction, TrustFailure, TrustOutcome, TrustState};
 use proxy_core::{Mode, StartError};
 use proxy_gui::state::{
     describe_resend_error, describe_start_error, AppState, DraftEvent, Inspected, Navigation,
@@ -40,7 +41,12 @@ fn summary(key: &str) -> ResponseSummary {
 }
 
 #[test]
-fn starting_requests_sets_and_responses() {
+fn a_new_state_does_not_know_the_certificate_path() {
+    assert_eq!(AppState::new(Mode::Passthrough).ca_cert_path, None);
+}
+
+#[test]
+fn starting_requests_sets_responses_targets_and_the_trust_state() {
     let mut state = AppState::new(Mode::Passthrough);
     let commands = state.apply(Event::Started { port: 8080 });
     assert_eq!(state.port, Some(8080));
@@ -49,9 +55,77 @@ fn starting_requests_sets_and_responses() {
         [
             Command::ListSets,
             Command::ListResponses,
-            Command::ListTargets
+            Command::ListTargets,
+            Command::CaTrustStatus
         ]
     ));
+}
+
+#[test]
+fn a_trust_state_event_is_kept() {
+    let mut state = AppState::new(Mode::Passthrough);
+    assert!(state.trust.state.is_none());
+    let commands = state.apply(Event::CaTrust(TrustState::NotInstalled));
+    assert_eq!(state.trust.state, Some(TrustState::NotInstalled));
+    assert!(commands.is_empty());
+}
+
+fn waiting_for_an_install() -> AppState {
+    let mut state = AppState::new(Mode::Passthrough);
+    state.trust.platform = Platform::MacOs;
+    state.trust.pending = Some(TrustAction::Install);
+    state
+}
+
+fn last_message(state: &AppState) -> &proxy_gui::state::UiMessage {
+    state.messages.last().expect("a message was left")
+}
+
+#[test]
+fn an_install_outcome_clears_the_wait_and_leaves_a_message() {
+    let mut state = waiting_for_an_install();
+    let commands = state.apply(Event::CaTrustOutcome {
+        action: TrustAction::Install,
+        outcome: TrustOutcome::Done,
+    });
+    assert!(commands.is_empty());
+    assert_eq!(state.trust.pending, None);
+    assert_eq!(last_message(&state).severity, Severity::Info);
+}
+
+#[test]
+fn a_cancelled_outcome_is_not_an_error_message() {
+    let mut state = waiting_for_an_install();
+    state.apply(Event::CaTrustOutcome {
+        action: TrustAction::Install,
+        outcome: TrustOutcome::Cancelled,
+    });
+    assert_eq!(state.trust.pending, None);
+    assert_eq!(last_message(&state).severity, Severity::Info);
+    assert!(state.messages.iter().all(|m| m.severity != Severity::Error));
+}
+
+#[test]
+fn a_failed_outcome_leaves_an_error_message() {
+    let mut state = waiting_for_an_install();
+    state.apply(Event::CaTrustOutcome {
+        action: TrustAction::Install,
+        outcome: TrustOutcome::Failed(TrustFailure::Refused("denied".into())),
+    });
+    assert_eq!(state.trust.pending, None);
+    let message = last_message(&state);
+    assert_eq!(message.severity, Severity::Error);
+    assert!(message.text.contains("denied"), "{}", message.text);
+}
+
+#[test]
+fn a_busy_outcome_is_a_warning() {
+    let mut state = waiting_for_an_install();
+    state.apply(Event::CaTrustOutcome {
+        action: TrustAction::Install,
+        outcome: TrustOutcome::Failed(TrustFailure::Busy),
+    });
+    assert_eq!(last_message(&state).severity, Severity::Warning);
 }
 
 #[test]

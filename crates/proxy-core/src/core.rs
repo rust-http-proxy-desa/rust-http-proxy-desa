@@ -1,7 +1,8 @@
 //! Starting the core and talking to it through channels (contracts/core-api.md).
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -17,6 +18,7 @@ use crate::inspector::Inspector;
 use crate::server;
 use crate::store::Store;
 use crate::tls::LocalCa;
+use crate::trust::{Platform, SystemRunner};
 use crate::upstream::Upstream;
 
 const COMMAND_QUEUE: usize = 256;
@@ -76,6 +78,11 @@ impl CoreHandle {
         self.ca.cert_pem().to_string()
     }
 
+    /// Where the public certificate of the local CA lives on disk.
+    pub fn ca_certificate_path(&self) -> PathBuf {
+        self.ca.cert_path().to_path_buf()
+    }
+
     /// Address the proxy listens on (always `127.0.0.1`).
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
@@ -115,6 +122,11 @@ impl Core {
             inspector: Inspector::default(),
             next_id: AtomicU64::new(1),
             listen_port: AtomicU16::new(0),
+            trust_runner: config
+                .trust_runner
+                .unwrap_or_else(|| Arc::new(SystemRunner::default())),
+            trust_platform: config.trust_platform.unwrap_or_else(Platform::current),
+            trust_busy: AtomicBool::new(false),
         });
         let (command_tx, command_rx) = tokio_mpsc::channel(COMMAND_QUEUE);
         let (ready_tx, ready_rx) = mpsc::channel();

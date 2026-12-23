@@ -1,7 +1,7 @@
 //! Decision logic: what to do with each request according to the mode.
 //! See contracts/proxy-behavior.md.
 
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::RwLock;
 
@@ -20,6 +20,7 @@ use crate::mode::Mode;
 use crate::secrets;
 use crate::store::{Kind, RequestInfo, ResponseData, Store, StoredResponse, SCHEMA_VERSION};
 use crate::tls::LocalCa;
+use crate::trust::{Platform, Runner};
 use crate::upstream::{Upstream, UpstreamResponse};
 
 /// Header telling the client where a response came from.
@@ -62,6 +63,11 @@ pub(crate) struct Shared {
     pub next_id: AtomicU64,
     /// Port the listener is bound to (`0` until it is bound).
     pub listen_port: AtomicU16,
+    /// Runs the commands that ask the system about the CA.
+    pub trust_runner: Arc<dyn Runner>,
+    pub trust_platform: Platform,
+    /// Whether an install or a removal is running: only one at a time.
+    pub trust_busy: AtomicBool,
 }
 
 impl Shared {

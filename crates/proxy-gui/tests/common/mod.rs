@@ -9,7 +9,8 @@ use proxy_core::inspector::{Exchange, Message};
 use proxy_core::Mode;
 use proxy_gui::exchange_edit::Drafts;
 use proxy_gui::state::AppState;
-use proxy_gui::views::{exchange, responses, traffic};
+use proxy_gui::views::settings::{self, SettingsPanels};
+use proxy_gui::views::{exchange, responses, status, traffic};
 
 pub const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -74,30 +75,72 @@ pub fn position_in(output: &egui::FullOutput, needle: &str) -> Option<egui::Pos2
         .find_map(|clipped| find(&clipped.shape, needle))
 }
 
+/// Where the text that is **exactly** `label` was painted: «Instalar» is
+/// contained in «Instalar certificado en el sistema», so a button is found by
+/// its whole text.
+pub fn position_exact(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+    positions_where(output, |text| text == label)
+        .into_iter()
+        .next()
+}
+
+/// Where every text that contains `needle` was painted, in paint order.
+pub fn positions_of(output: &egui::FullOutput, needle: &str) -> Vec<egui::Pos2> {
+    positions_where(output, |text| text.contains(needle))
+}
+
+fn positions_where(output: &egui::FullOutput, keep: impl Fn(&str) -> bool) -> Vec<egui::Pos2> {
+    fn walk(shape: &egui::epaint::Shape, keep: &dyn Fn(&str) -> bool, out: &mut Vec<egui::Pos2>) {
+        match shape {
+            egui::epaint::Shape::Text(text) if keep(text.galley.text()) => {
+                out.push(text.pos + text.galley.size() / 2.0);
+            }
+            egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, keep, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &keep, &mut out);
+    }
+    out
+}
+
 /// A list of the left column (traffic or stored responses) drawn without a
 /// window, so a test can read what it paints and click on it.
 pub struct ListScreen {
     ctx: egui::Context,
     pub state: AppState,
     draw: fn(&mut egui::Ui, &mut AppState) -> Vec<Command>,
+    width: f32,
     pub commands: Vec<Command>,
     last: egui::FullOutput,
 }
 
 impl ListScreen {
     pub fn traffic(state: AppState) -> Self {
-        Self::new(state, traffic::show)
+        Self::new(state, traffic::show, 400.0)
     }
 
     pub fn responses(state: AppState) -> Self {
-        Self::new(state, responses::show_list)
+        Self::new(state, responses::show_list, 400.0)
     }
 
-    fn new(state: AppState, draw: fn(&mut egui::Ui, &mut AppState) -> Vec<Command>) -> Self {
+    /// The status bar, as wide as the window it lives in.
+    pub fn status_bar(state: AppState) -> Self {
+        Self::new(state, status::show_bar, 1100.0)
+    }
+
+    fn new(
+        state: AppState,
+        draw: fn(&mut egui::Ui, &mut AppState) -> Vec<Command>,
+        width: f32,
+    ) -> Self {
         let mut screen = Self {
             ctx: egui::Context::default(),
             state,
             draw,
+            width,
             commands: Vec::new(),
             last: egui::FullOutput::default(),
         };
@@ -110,7 +153,7 @@ impl ListScreen {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(400.0, 600.0),
+                egui::vec2(self.width, 600.0),
             )),
             events,
             ..Default::default()
@@ -260,5 +303,159 @@ impl Screen {
         assert!(self.click(button), "no button {button:?}:\n{}", self.text());
         self.take_commands();
         self.frame(Vec::new());
+    }
+}
+
+/// The settings page in a window of a given width.
+pub struct SettingsScreen {
+    ctx: egui::Context,
+    pub state: AppState,
+    pub panels: SettingsPanels,
+    width: f32,
+    height: f32,
+    pub commands: Vec<Command>,
+    /// Every text the page asked the system to copy, in order.
+    pub copied: Vec<String>,
+    last: egui::FullOutput,
+}
+
+impl SettingsScreen {
+    pub fn new(state: AppState, width: f32) -> Self {
+        Self::with_height(state, width, 900.0)
+    }
+
+    /// A taller window: the page scrolls, and what is below the visible part
+    /// is not painted, so a test that reads the end of a long card needs room.
+    pub fn with_height(state: AppState, width: f32, height: f32) -> Self {
+        let mut screen = Self {
+            ctx: egui::Context::default(),
+            state,
+            panels: SettingsPanels::default(),
+            width,
+            height,
+            commands: Vec::new(),
+            copied: Vec::new(),
+            last: egui::FullOutput::default(),
+        };
+        screen.frames(3);
+        screen
+    }
+
+    pub fn frame(&mut self, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(self.width, self.height),
+            )),
+            events,
+            ..Default::default()
+        };
+        let (state, panels, commands) = (&mut self.state, &mut self.panels, &mut self.commands);
+        let mut output = self.ctx.run_ui(input, |ui| {
+            commands.extend(settings::show(ui, panels, state))
+        });
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.copied.push(text.clone());
+            }
+        }
+        output.textures_delta.clear();
+        self.last = output;
+    }
+
+    pub fn frames(&mut self, count: usize) {
+        for _ in 0..count {
+            self.frame(Vec::new());
+        }
+    }
+
+    pub fn text(&self) -> String {
+        text_of(&self.last)
+    }
+
+    /// Where (the middle of) the text that contains `needle` was painted.
+    pub fn at(&self, needle: &str) -> egui::Pos2 {
+        position_in(&self.last, needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in:\n{}", self.text()))
+    }
+
+    /// How far down the cards reach (the page is as tall as this).
+    pub fn bottom_edge(&self) -> f32 {
+        self.last
+            .shapes
+            .iter()
+            .map(|clipped| clipped.shape.visual_bounding_rect().max.y)
+            .fold(0.0, f32::max)
+    }
+
+    /// How far to the right anything was painted.
+    pub fn right_edge(&self) -> f32 {
+        self.last
+            .shapes
+            .iter()
+            .map(|clipped| clipped.shape.visual_bounding_rect().max.x)
+            .fold(0.0, f32::max)
+    }
+
+    pub fn click(&mut self, needle: &str) -> bool {
+        let Some(pos) = position_in(&self.last, needle) else {
+            return false;
+        };
+        self.click_at(pos);
+        true
+    }
+
+    /// Clicks the text that is exactly `label` (not one that only contains it).
+    pub fn click_exact(&mut self, label: &str) -> bool {
+        let Some(pos) = position_exact(&self.last, label) else {
+            return false;
+        };
+        self.click_at(pos);
+        true
+    }
+
+    /// Clicks the `n`-th (from 0, in paint order) text that contains `needle`.
+    pub fn click_nth(&mut self, needle: &str, n: usize) -> bool {
+        let Some(pos) = positions_of(&self.last, needle).get(n).copied() else {
+            return false;
+        };
+        self.click_at(pos);
+        true
+    }
+
+    /// How many painted texts contain `needle`.
+    pub fn count(&self, needle: &str) -> usize {
+        self.text().matches(needle).count()
+    }
+
+    pub fn take_commands(&mut self) -> Vec<Command> {
+        std::mem::take(&mut self.commands)
+    }
+
+    /// Presses and releases Escape, and lets the page settle.
+    pub fn press_escape(&mut self) {
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(vec![key(true)]);
+        self.frame(vec![key(false)]);
+        self.frames(3);
+    }
+
+    fn click_at(&mut self, pos: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(vec![egui::Event::PointerMoved(pos)]);
+        self.frame(vec![button(true)]);
+        self.frame(vec![button(false)]);
+        self.frames(3);
     }
 }

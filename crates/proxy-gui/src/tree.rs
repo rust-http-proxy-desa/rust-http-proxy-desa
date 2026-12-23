@@ -46,12 +46,17 @@ pub fn group_by_destination<'a, T>(
     groups
 }
 
-/// The header of a group: where it goes and how many items it holds. A
-/// request the proxy answered by itself has no destination.
-pub fn group_title(destination: &str, count: usize) -> String {
+/// How a group is called: its destination, or «sin destino» for what the
+/// proxy answered by itself (a request that went to no server).
+pub fn group_name(destination: &str) -> &str {
     if destination.is_empty() {
-        format!("sin destino ({count})")
+        "sin destino"
     } else {
-        format!("{destination} ({count})")
+        destination
     }
+}
+
+/// The header of a group as plain text: its name and how many items it holds.
+pub fn group_title(destination: &str, count: usize) -> String {
+    format!("{} ({count})", group_name(destination))
 }

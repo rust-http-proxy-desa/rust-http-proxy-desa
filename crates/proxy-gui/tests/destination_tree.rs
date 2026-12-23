@@ -132,10 +132,11 @@ fn the_stored_responses_are_grouped_the_same_way() {
 
     assert!(has_line(&text, "http://a:9000 (2)"), "{text}");
     assert!(has_line(&text, "http://b:9001 (1)"), "{text}");
-    assert!(has_line(&text, "GET /session 200"), "{text}");
-    assert!(has_line(&text, "GET /users?page=2 200"), "{text}");
+    // The method is padded, so the routes line up in a column.
+    assert!(has_line(&text, "GET    /session 200"), "{text}");
+    assert!(has_line(&text, "GET    /users?page=2 200"), "{text}");
     assert!(
-        has_line(&text, "POST /message 201  [editada]"),
+        has_line(&text, "POST   /message 201  [editada]"),
         "an edited one keeps its mark:\n{text}"
     );
     assert!(!text.contains("http://a:9000/session"), "{text}");
@@ -145,7 +146,7 @@ fn the_stored_responses_are_grouped_the_same_way() {
 fn a_stored_response_still_selects_when_it_is_clicked() {
     let mut screen = ListScreen::responses(responses_state());
 
-    assert!(screen.click("GET /users?page=2 200"));
+    assert!(screen.click("GET    /users?page=2 200"));
     assert_eq!(screen.state.selected.as_deref(), Some("k2"));
 }
 
@@ -169,4 +170,15 @@ fn what_the_proxy_answered_by_itself_goes_under_no_destination() {
 
     assert!(has_line(&text, "sin destino (1)"), "{text}");
     assert!(has_line(&text, "/nowhere"), "{text}");
+}
+
+#[test]
+fn a_traffic_row_has_its_method_route_and_status_apart() {
+    let text = ListScreen::traffic(traffic_state()).text();
+
+    // Each one is a text of its own, so each can have its own colour.
+    assert!(has_line(&text, "GET"), "{text}");
+    assert!(has_line(&text, "POST"), "{text}");
+    assert!(has_line(&text, "/session"), "{text}");
+    assert!(has_line(&text, "200"), "{text}");
 }

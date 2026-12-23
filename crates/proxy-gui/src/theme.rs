@@ -141,6 +141,18 @@ pub fn status_color(status: Option<u16>) -> Color32 {
     }
 }
 
+/// Colour of an HTTP method, so a list can be read at a glance: reading is
+/// blue, creating green, changing amber and removing red. Any other is grey.
+pub fn method_color(method: &str) -> Color32 {
+    match method.to_ascii_uppercase().as_str() {
+        "GET" => ACCENT,
+        "POST" => SUCCESS,
+        "PUT" | "PATCH" => WARNING,
+        "DELETE" => DANGER,
+        _ => NEUTRAL,
+    }
+}
+
 /// A rounded panel that groups one topic, as wide as the space it has.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let fill = ui.visuals().window_fill;

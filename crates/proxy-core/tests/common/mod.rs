@@ -477,3 +477,329 @@ pub fn targets_json(entries: &[(&str, &str)]) -> String {
         .collect();
     serde_json::json!({ "schema_version": 1, "targets": targets }).to_string()
 }
+
+// ---------------------------------------------------------------------------
+// A pretend operating system for the certificate-trust tests. Nothing real is
+// touched: the "trusted" certificates are a set of SHA-1 fingerprints in memory.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use proxy_core::trust::{sha1_of_pem, Cmd, Platform, RunResult, Runner};
+
+/// Stands in for `security` (macOS) and `certutil` (Windows). It keeps the
+/// fingerprints the user (and, on Windows, the machine) trusts, records every
+/// command it is asked to run and answers like the real tools do.
+#[derive(Clone)]
+pub struct FakeRunner {
+    system: Arc<Mutex<FakeSystem>>,
+}
+
+#[derive(Default)]
+struct FakeSystem {
+    macos: bool,
+    user: BTreeSet<String>,
+    machine: BTreeSet<String>,
+    calls: Vec<Cmd>,
+    cancelling: bool,
+    refusing: Option<String>,
+    missing_tool: bool,
+    ignoring_changes: bool,
+    failing_after_changing: bool,
+    machine_wide: bool,
+    delay: Option<Duration>,
+    panic_once: bool,
+    timing_out: bool,
+    status_timing_out: bool,
+}
+
+/// What a command asks the system to do.
+enum Op {
+    /// Is this certificate (by file) trusted by the user?
+    VerifyFile(String),
+    /// Is this fingerprint in the user store (`true`) or the machine one?
+    Lookup {
+        user: bool,
+        sha1: String,
+    },
+    AddFile(String),
+    Delete(String),
+}
+
+impl fmt::Debug for FakeRunner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FakeRunner").finish_non_exhaustive()
+    }
+}
+
+impl FakeRunner {
+    /// A system of `platform` where nothing is trusted yet.
+    pub fn system(platform: Platform) -> Self {
+        Self {
+            system: Arc::new(Mutex::new(FakeSystem {
+                macos: platform == Platform::MacOs,
+                ..FakeSystem::default()
+            })),
+        }
+    }
+
+    fn with(self, change: impl FnOnce(&mut FakeSystem)) -> Self {
+        change(&mut self.lock());
+        self
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, FakeSystem> {
+        self.system.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The user already trusts the certificate with this SHA-1.
+    pub fn installed(self, sha1: &str) -> Self {
+        self.with(|s| {
+            s.user.insert(sha1.to_ascii_lowercase());
+        })
+    }
+
+    /// An administrator trusts it for the whole machine (Windows only), and
+    /// the user does not.
+    pub fn installed_for_the_machine(self, sha1: &str) -> Self {
+        self.with(|s| {
+            s.machine.insert(sha1.to_ascii_lowercase());
+        })
+    }
+
+    /// Installing or removing is cancelled by the user.
+    pub fn cancelling(self) -> Self {
+        self.with(|s| s.cancelling = true)
+    }
+
+    /// Installing or removing is refused with `reason` (exit code 1).
+    pub fn refusing(self, reason: &str) -> Self {
+        self.with(|s| s.refusing = Some(reason.to_string()))
+    }
+
+    /// Every command fails to launch, as when the program is not there.
+    pub fn missing_tool(self) -> Self {
+        self.with(|s| s.missing_tool = true)
+    }
+
+    /// Installing or removing exits 0 but changes nothing.
+    pub fn ignoring_changes(self) -> Self {
+        self.with(|s| s.ignoring_changes = true)
+    }
+
+    /// Installing or removing does change the system but exits with 1.
+    pub fn failing_after_changing(self) -> Self {
+        self.with(|s| s.failing_after_changing = true)
+    }
+
+    /// Windows: what the user installs or removes stays trusted by the machine.
+    pub fn machine_wide(self) -> Self {
+        self.with(|s| {
+            s.machine_wide = true;
+            let user = s.user.clone();
+            s.machine.extend(user);
+        })
+    }
+
+    /// Installing and removing take this long.
+    pub fn with_delay(self, delay: Duration) -> Self {
+        self.with(|s| s.delay = Some(delay))
+    }
+
+    /// The first install or removal panics.
+    pub fn panicking_once(self) -> Self {
+        self.with(|s| s.panic_once = true)
+    }
+
+    /// Installing or removing exceeds the time limit and is stopped.
+    pub fn timing_out(self) -> Self {
+        self.with(|s| s.timing_out = true)
+    }
+
+    /// The commands that ask about the state exceed the time limit.
+    pub fn status_timing_out(self) -> Self {
+        self.with(|s| s.status_timing_out = true)
+    }
+
+    /// Every command received, in order.
+    pub fn calls(&self) -> Vec<Cmd> {
+        self.lock().calls.clone()
+    }
+
+    /// Whether the user trusts the certificate with this SHA-1.
+    pub fn is_installed(&self, sha1: &str) -> bool {
+        self.lock().user.contains(&sha1.to_ascii_lowercase())
+    }
+
+    /// The SHA-1 of every certificate the user trusts.
+    pub fn installed_hashes(&self) -> Vec<String> {
+        self.lock().user.iter().cloned().collect()
+    }
+}
+
+fn sha1_of_file(path: &str) -> Option<String> {
+    sha1_of_pem(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn result(exit_code: Option<i32>, output: &str) -> RunResult {
+    RunResult {
+        exit_code,
+        output: output.to_string(),
+        timed_out: false,
+    }
+}
+
+impl Runner for FakeRunner {
+    fn run(&self, cmd: &Cmd) -> RunResult {
+        let (macos, op) = {
+            let mut system = self.lock();
+            system.calls.push(cmd.clone());
+            if system.missing_tool {
+                return result(None, "No such file or directory");
+            }
+            let args: Vec<&str> = cmd.args.iter().map(String::as_str).collect();
+            let op = match (system.macos, cmd.program, args.as_slice()) {
+                (true, "security", ["verify-cert", "-c", path]) => Op::VerifyFile(path.to_string()),
+                (true, "security", ["add-trusted-cert", "-r", "trustRoot", path]) => {
+                    Op::AddFile(path.to_string())
+                }
+                (true, "security", ["delete-certificate", "-Z", sha1, "-t"]) => {
+                    Op::Delete(sha1.to_string())
+                }
+                (false, "certutil", ["-user", "-store", "Root", sha1]) => Op::Lookup {
+                    user: true,
+                    sha1: sha1.to_string(),
+                },
+                (false, "certutil", ["-store", "Root", sha1]) => Op::Lookup {
+                    user: false,
+                    sha1: sha1.to_string(),
+                },
+                (false, "certutil", ["-user", "-addstore", "Root", path]) => {
+                    Op::AddFile(path.to_string())
+                }
+                (false, "certutil", ["-user", "-delstore", "Root", sha1]) => {
+                    Op::Delete(sha1.to_string())
+                }
+                _ => return result(None, "unknown command"),
+            };
+            (system.macos, op)
+        };
+
+        match op {
+            Op::VerifyFile(path) => {
+                let trusted = sha1_of_file(&path).is_some_and(|h| self.lock().user.contains(&h));
+                self.answer_status(trusted, macos)
+            }
+            Op::Lookup { user, sha1 } => {
+                let sha1 = sha1.to_ascii_lowercase();
+                let system = self.lock();
+                let store = if user { &system.user } else { &system.machine };
+                let found = store.contains(&sha1);
+                drop(system);
+                self.answer_status(found, macos)
+            }
+            Op::AddFile(path) => self.change(macos, |system| {
+                let Some(sha1) = sha1_of_file(&path) else {
+                    return result(Some(1), "cannot read the certificate");
+                };
+                system.user.insert(sha1.clone());
+                if system.machine_wide {
+                    system.machine.insert(sha1);
+                }
+                result(Some(0), "")
+            }),
+            Op::Delete(sha1) => self.change(macos, |system| {
+                let sha1 = sha1.to_ascii_lowercase();
+                if !system.user.remove(&sha1) {
+                    return if macos {
+                        result(
+                            Some(44),
+                            "The specified item could not be found in the keychain.",
+                        )
+                    } else {
+                        result(
+                            Some(-2146885628),
+                            "CertUtil: -delstore command FAILED: 0x80092004",
+                        )
+                    };
+                }
+                if system.machine_wide {
+                    system.machine.insert(sha1);
+                }
+                result(Some(0), "")
+            }),
+        }
+    }
+}
+
+impl FakeRunner {
+    /// The answer of a command that asks whether something is trusted.
+    fn answer_status(&self, trusted: bool, macos: bool) -> RunResult {
+        if self.lock().status_timing_out {
+            return RunResult {
+                exit_code: None,
+                output: "timed out".into(),
+                timed_out: true,
+            };
+        }
+        match (trusted, macos) {
+            (true, _) => result(Some(0), "ok"),
+            (false, true) => result(Some(1), "CSSMERR_TP_NOT_TRUSTED"),
+            (false, false) => result(Some(-2146885628), "CertUtil: -store command FAILED"),
+        }
+    }
+
+    /// An install or a removal: applies the behaviours that were asked for,
+    /// then `apply` changes the pretend system.
+    fn change(&self, macos: bool, apply: impl FnOnce(&mut FakeSystem) -> RunResult) -> RunResult {
+        let (delay, panic_now) = {
+            let mut system = self.lock();
+            let panic_now = std::mem::take(&mut system.panic_once);
+            (system.delay, panic_now)
+        };
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
+        }
+        // The lock is not held here, so a panic does not poison it.
+        assert!(!panic_now, "the fake system crashed");
+
+        let mut system = self.lock();
+        if system.timing_out {
+            return RunResult {
+                exit_code: None,
+                output: "timed out".into(),
+                timed_out: true,
+            };
+        }
+        if system.cancelling {
+            return if macos {
+                result(
+                    Some(1),
+                    "The authorization was canceled by the user. (-60006)",
+                )
+            } else {
+                result(Some(-2147023673), "CertUtil: the operation was canceled")
+            };
+        }
+        if let Some(reason) = system.refusing.clone() {
+            return result(Some(1), &reason);
+        }
+        if system.ignoring_changes {
+            return result(Some(0), "");
+        }
+        let outcome = apply(&mut system);
+        if system.failing_after_changing && outcome.exit_code == Some(0) {
+            return result(Some(1), "a warning that does not undo the change");
+        }
+        outcome
+    }
+}
+
+/// The core with the fake system instead of the real one, as if it ran on
+/// `platform`.
+pub fn trust_proxy(platform: Platform, runner: FakeRunner) -> TestProxy {
+    TestProxy::start_with(Mode::Passthrough, move |config| {
+        config.trust_runner = Some(Arc::new(runner));
+        config.trust_platform = Some(platform);
+    })
+}

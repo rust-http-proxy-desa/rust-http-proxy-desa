@@ -32,6 +32,9 @@ fn proxy_config_has_no_field_for_the_listen_address() {
         initial_mode: _,
         initial_set: _,
         extra_upstream_roots: _,
+        // Reviewed against principle I: neither is an address.
+        trust_runner: _,
+        trust_platform: _,
     } = config(&dir, 0);
 }
 

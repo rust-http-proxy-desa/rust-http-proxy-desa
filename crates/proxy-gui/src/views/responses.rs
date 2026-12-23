@@ -3,10 +3,11 @@
 use eframe::egui;
 use proxy_core::api::Command;
 
+use super::destination_header;
 use crate::editor::EditorState;
 use crate::state::{AppState, Navigation};
 use crate::theme;
-use crate::tree::{group_by_destination, group_title};
+use crate::tree::group_by_destination;
 
 /// Draws the list of stored responses; returns the commands triggered.
 pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
@@ -23,22 +24,21 @@ pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
             // One fold per destination, with the routes stored for it inside.
             let groups = group_by_destination(state.responses.iter().map(|r| (r.url.as_str(), r)));
             for group in &groups {
-                egui::CollapsingHeader::new(
-                    egui::RichText::new(group_title(group.destination, group.items.len())).strong(),
-                )
+                egui::CollapsingHeader::new(destination_header(
+                    ui,
+                    group.destination,
+                    group.items.len(),
+                ))
                 .id_salt(("responses", group.destination))
                 .default_open(true)
+                .show_background(true)
                 .show(ui, |ui| {
                     for (route, response) in &group.items {
                         ui.horizontal(|ui| {
                             let selected = state.selected.as_deref() == Some(response.key.as_str());
-                            let mut text =
-                                format!("{} {} {}", response.method, route, response.status);
-                            if response.has_override {
-                                text.push_str("  [editada]");
-                            }
+                            let label = row_label(ui, response, route);
                             if ui
-                                .selectable_label(selected, text)
+                                .selectable_label(selected, label)
                                 .on_hover_text(&response.url)
                                 .clicked()
                             {
@@ -126,4 +126,37 @@ fn show_loaded(ui: &mut egui::Ui, state: &mut AppState, editor: &mut EditorState
         commands.push(Command::DeleteResponse(key));
     }
     commands
+}
+
+/// The text of a stored response: its method (coloured and padded, so the
+/// routes line up), the route and, coloured too, the status; an edited one
+/// says so at the end.
+fn row_label(
+    ui: &egui::Ui,
+    response: &proxy_core::api::ResponseSummary,
+    route: &str,
+) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let code = egui::TextStyle::Monospace.resolve(ui.style());
+    let format = |color: egui::Color32| TextFormat {
+        font_id: code.clone(),
+        color,
+        ..Default::default()
+    };
+    let mut job = LayoutJob::default();
+    job.append(
+        &format!("{:<6} ", response.method),
+        0.0,
+        format(theme::method_color(&response.method)),
+    );
+    job.append(route, 0.0, format(ui.visuals().text_color()));
+    job.append(
+        &format!(" {}", response.status),
+        0.0,
+        format(theme::status_color(Some(response.status))),
+    );
+    if response.has_override {
+        job.append("  [editada]", 0.0, format(theme::WARNING));
+    }
+    job
 }

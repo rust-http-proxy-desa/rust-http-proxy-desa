@@ -62,6 +62,7 @@ Configura tu app para usar `http://127.0.0.1:8080` como proxy HTTP y HTTPS.
 proxy-cli sets list | create <nombre> | delete <nombre>   # conjuntos de respuestas
 proxy-cli responses list [--set <nombre>]                 # respuestas guardadas
 proxy-cli ca export <ruta.pem>                            # certificado para HTTPS
+proxy-cli ca env [--port N] [--shell posix|powershell]   # fragmentos para Node, curl y Python
 ```
 
 Los datos viven en `~/.http-proxy/data` y la CA en `~/.http-proxy/config`
@@ -72,6 +73,16 @@ Los datos viven en `~/.http-proxy/data` y la CA en `~/.http-proxy/config`
 Las respuestas se organizan en **conjuntos con nombre** (por ejemplo, uno por proyecto). Solo
 hay uno activo y cada petición se guarda y se busca únicamente en él. Los **destinos** (ver
 más abajo) también pertenecen al conjunto: al cambiar de conjunto cambian los destinos.
+
+El conjunto activo se ve en la **barra inferior**, y ahí mismo se puede **cambiar**: pulsa su
+nombre y elige otro de la lista, sin ir a *Configuración*. Si tienes cambios sin guardar, la
+aplicación pregunta antes, igual que al cambiar de conjunto desde *Configuración*. A la derecha
+de esa barra está la **versión** de la aplicación.
+
+La pestaña **Configuración** (destinos, conjuntos y certificado HTTPS) usa todo el ancho de la
+ventana y se reparte en columnas según su tamaño: una en una ventana estrecha (menos de 900 px),
+dos en una normal (los destinos a la izquierda; conjuntos y certificado a la derecha) y tres en
+una muy ancha (desde 1400 px). Así, en una ventana normal no hace falta desplazarse.
 
 ## Usar el proxy como dirección base de tu SPA
 
@@ -157,7 +168,9 @@ las peticiones en modo proxy clásico siguen verificando el certificado.
 **Tráfico** y **Respuestas guardadas** se dibujan como un árbol: cada **destino** (el servidor
 real, con su esquema y puerto, por ejemplo `http://127.0.0.1:9000`) es una carpeta que se
 pliega con un clic y muestra entre paréntesis cuántas entradas tiene; dentro van las **rutas**
-(`/session`, `/message?id=3`), cada una con su método y su estado. Los destinos salen en el
+(`/session`, `/message?id=3`), cada una con su método (de color según sea lectura, alta,
+cambio o borrado), su estado (también de color) y, en el borde izquierdo, una franja del color de
+dónde salió la respuesta (red, caché, edición o error). Los destinos salen en el
 orden en que aparecieron, y la dirección completa se ve al dejar el ratón sobre la ruta. El
 filtro de **Tráfico** oculta los destinos que se quedan sin coincidencias. Lo que el propio
 proxy contesta sin llegar a ningún servidor (por ejemplo, una ruta sin destino configurado)
@@ -270,11 +283,109 @@ El proxy descifra el HTTPS con una **CA propia** generada en tu máquina la prim
 máquina. Para que tu app acepte el HTTPS del proxy:
 
 1. Exporta el certificado público: `proxy-cli ca export ca.pem` (o el botón en la interfaz).
-2. Instálalo y confía en él en tu sistema o app (por ejemplo, en macOS, *Acceso a Llaveros* →
-   importar → «Confiar siempre»).
+2. Haz que tu sistema confíe en él: en macOS y Windows, con el botón *Instalar certificado en el
+   sistema* de la interfaz (ver [más abajo](#instalar-el-certificado-en-el-sistema)); si prefieres
+   hacerlo a mano, importa el archivo y márcalo como de confianza (por ejemplo, en macOS, *Acceso a
+   Llaveros* → importar → «Confiar siempre»).
 
 Si la app fija un certificado concreto del servidor (*certificate pinning*), no se podrá grabar
 ese tráfico; la interfaz avisa cuando un cliente rechaza el certificado.
+
+### Instalar el certificado en el sistema
+
+En macOS y Windows, la tarjeta *Certificado HTTPS* de la interfaz dice si el sistema ya confía en el
+certificado y ofrece **Instalar certificado en el sistema** o **Quitar certificado del sistema**.
+Antes de cambiar nada pide confirmación y explica qué se va a hacer; cerrar el aviso (*Cancelar*,
+Escape o un clic fuera) no cambia nada.
+
+- **Solo para tu usuario, sin administrador.** No se toca el llavero ni el almacén del equipo: las
+  demás cuentas del equipo no se ven afectadas. El sistema puede pedirte tu contraseña, tu huella o
+  una confirmación; esa ventana es del sistema y la aplicación no ve lo que escribes.
+- **Qué ejecuta por debajo**, solo con la ruta del certificado público (nunca la clave):
+
+  | | Instalar | Quitar |
+  |---|---|---|
+  | macOS | `security add-trusted-cert -r trustRoot <certificado>` | `security delete-certificate -Z <huella> -t` |
+  | Windows | `certutil -user -addstore Root <certificado>` | `certutil -user -delstore Root <huella>` |
+
+  Instalar de nuevo un certificado que ya está instalado no lo duplica: el botón ni se ofrece.
+- **Cómo comprobar el resultado** desde una terminal, sin la interfaz. En macOS,
+  `security verify-cert -c ca-cert.pem` termina con código `0` si el sistema confía en él y con `1`
+  si no, y `security find-certificate -a -Z -c "HTTP cache proxy local CA"` lista las copias que
+  haya en tus llaveros. En Windows, `certutil -user -store Root` o `certmgr.msc` → *Entidades de
+  certificación raíz de confianza*.
+- **Si algo falla** la interfaz lo dice con el motivo que dio el sistema (o «Cancelado: no se
+  cambió nada» si cerraste la ventana de contraseña) y muestra los pasos manuales. Si tras quitarlo
+  el certificado sigue siendo de confianza es porque otra persona lo instaló para todo el equipo:
+  hay que quitarlo a mano con permisos de administrador.
+- **Pasos manuales.** macOS: *Acceso a Llaveros* → importar el archivo exportado → abrirlo →
+  desplegar *Confiar* → *Confiar siempre*; para quitarlo, buscar «HTTP cache proxy local CA» y
+  suprimirlo. Windows: `certmgr.msc` → *Entidades de certificación raíz de confianza* →
+  *Importar*; para quitarlo, borrar «HTTP cache proxy local CA» de *Certificados*.
+- **En Linux no hay botón**: cada distribución lo hace distinto y pide permisos de administrador.
+  La tarjeta muestra las órdenes ya preparadas para Debian y Ubuntu, Fedora y RHEL y Arch, con la
+  ruta real del certificado y un botón *Copiar* en cada una; hay que ejecutarlas tú.
+
+Límites que conviene conocer:
+
+- **Firefox y las aplicaciones Java** tienen su propio almacén de certificados: instalar el
+  certificado en el sistema no los cubre.
+- **Node, Python y `curl` no usan el almacén del sistema** (en Linux, a veces tampoco): para ellos
+  usa los fragmentos de la sección siguiente.
+- **Estado de las pruebas:** el flujo de instalar y quitar está probado con un sistema simulado
+  (todos los resultados posibles) y la consulta del estado, contra el `security` real de macOS, en
+  solo lectura. La instalación y la baja sobre el llavero real de macOS y sobre Windows todavía no
+  se han comprobado a mano.
+- **Quien pueda leer `ca-key.pem` podría hacerse pasar por cualquier sitio web** ante las
+  aplicaciones que confían en este certificado. Esa clave solo la puede leer tu usuario y nunca sale
+  de la máquina: no la copies, no la compartas y no la subas a ningún repositorio. Si dejas de
+  usar el proxy, quita el certificado.
+
+### En Linux, a mano
+
+Cada distribución guarda sus autoridades de confianza en un sitio distinto y cambiarlas requiere
+permisos de administrador, así que la aplicación no lo hace por ti. Exporta el certificado
+(`proxy-cli ca export ca-cert.pem`) y, desde la carpeta donde lo dejaste, ejecuta las órdenes de tu
+familia. La tarjeta *Certificado HTTPS* de la interfaz las muestra ya con la ruta real y un botón
+*Copiar*.
+
+| Familia | Instalar | Quitar |
+|---|---|---|
+| Debian y Ubuntu | `sudo cp ca-cert.pem /usr/local/share/ca-certificates/http-proxy-ca.crt && sudo update-ca-certificates` | `sudo rm /usr/local/share/ca-certificates/http-proxy-ca.crt && sudo update-ca-certificates --fresh` |
+| Fedora y RHEL | `sudo cp ca-cert.pem /etc/pki/ca-trust/source/anchors/http-proxy-ca.pem && sudo update-ca-trust` | `sudo rm /etc/pki/ca-trust/source/anchors/http-proxy-ca.pem && sudo update-ca-trust` |
+| Arch | `sudo trust anchor ca-cert.pem` | `sudo trust anchor --remove ca-cert.pem` |
+
+En Debian y Ubuntu el archivo tiene que acabar en `.crt`. Como en macOS y Windows, **Node, Python y
+`curl` pueden no leer ese almacén** (Node trae el suyo, y Python con `requests` usa el de `certifi`):
+para ellos usa los fragmentos de la sección siguiente. Firefox tiene su propio almacén. Y las mismas
+precauciones con `ca-key.pem` de arriba valen aquí: quien pudiera leerla podría hacerse pasar por
+cualquier sitio.
+
+### Node, `curl` y Python
+
+Node (SSR, scripts, el proxy de Vite), `curl` y Python no usan el almacén de certificados del
+sistema, así que instalarlo ahí no les sirve. Para ellos, la tarjeta *Certificado HTTPS* de la
+interfaz (sección *Otras herramientas*) y la CLI dan fragmentos listos para pegar, con el puerto y la
+ruta del certificado reales:
+
+```bash
+proxy-cli ca env --port 8080                     # bash o zsh (en Windows, PowerShell)
+proxy-cli ca env --port 8080 --shell powershell  # otra sintaxis a mano
+```
+
+Imprime cuatro bloques (Node, `curl`, Python y solo las variables de proxy). Pega **el que necesites
+en la terminal de tu app, no en la que ejecuta el proxy**: el propio proxy lee `HTTPS_PROXY` para
+salir a internet, y con la variable puesta ahí se llamaría a sí mismo. Cada bloque solo afecta a la
+terminal donde lo pegas; no se escribe nada en tu perfil ni en el registro.
+
+- **Node** necesita la versión 22.21 o 24.5 (o posterior) y `NODE_USE_ENV_PROXY=1`, que el
+  fragmento ya incluye. Con una versión anterior Node **ignora** `HTTPS_PROXY`: la petición va
+  directa y el tráfico no se graba.
+- **`curl` y Python sustituyen** la lista de autoridades de confianza (`--cacert`,
+  `REQUESTS_CA_BUNDLE`): en esa terminal solo confían en este certificado, no en el resto. Para
+  una llamada suelta es lo que quieres.
+- Firefox y las aplicaciones Java tienen su propio almacén: ni el sistema ni estos fragmentos los
+  cubren.
 
 ## Qué se guarda y qué no
 
@@ -318,6 +429,32 @@ macOS 15 o posterior, intenta abrirlo una vez y luego ve a *Ajustes del Sistema*
 
 `<arquitectura>` es `aarch64-apple-darwin` en Apple Silicon (M1 y posteriores) y
 `x86_64-apple-darwin` en Intel.
+
+## Instalar en Linux
+
+Cada release incluye un paquete para Linux de 64 bits (`x86_64-unknown-linux-gnu`) con `proxy-cli`
+y `proxy-gui`. Está compilado en Ubuntu 22.04, así que necesita **glibc 2.35 o posterior**
+(`ldd --version` te dice cuál tienes; la cumplen, por ejemplo, Ubuntu 22.04, Debian 12 y Fedora 36
+o posteriores).
+
+```bash
+# Opcional: compara esta suma con la línea de ese archivo en SHA256SUMS.txt
+sha256sum http-proxy-<versión>-x86_64-unknown-linux-gnu.tar.gz
+
+tar -xzf http-proxy-<versión>-x86_64-unknown-linux-gnu.tar.gz
+cd http-proxy-<versión>-x86_64-unknown-linux-gnu
+./proxy-cli run --port 8080 --mode record
+```
+
+- **`proxy-cli`** es lo que necesitas en un servidor o un contenedor: no abre ninguna ventana.
+- **`proxy-gui`** abre la interfaz de escritorio y necesita una **sesión gráfica** (X11 o Wayland:
+  las variables `DISPLAY` o `WAYLAND_DISPLAY`) y un controlador gráfico con Vulkan u OpenGL. Si la
+  ventana no abre, mira [Si la interfaz no abre](#si-la-interfaz-no-abre).
+- El paquete no está firmado ni se instala con el gestor de paquetes: descomprímelo donde quieras.
+- **Estado de las pruebas:** todavía no se ha probado en ninguna distribución de Linux; el paquete
+  está pendiente de su primera ejecución en el CI y la interfaz, de una prueba en un escritorio real.
+  Si algo no funciona, el log (`proxy-gui.log`) y `proxy-cli` siguen siendo el camino.
+- En Linux el certificado **no se instala con un botón**: los pasos están [más abajo](#en-linux-a-mano).
 
 ## Si la interfaz no abre
 
@@ -366,6 +503,11 @@ $env:WGPU_BACKEND="opengl"; .\proxy-gui.exe
 
 El paso `[init]` del log indica el backend y la GPU con los que se abrió la ventana.
 
+**En Linux**, si `proxy-gui` termina diciendo «No hay una sesión gráfica (faltan `DISPLAY` y
+`WAYLAND_DISPLAY`)», estás en una terminal sin escritorio (un servidor, un contenedor o una sesión
+SSH sin reenvío gráfico). Usa `proxy-cli`, que hace lo mismo sin ventana. En Linux no hay cuadro de
+diálogo: el error se escribe en la terminal y en `proxy-gui.log`.
+
 ## Desarrollo
 
 ```bash
@@ -378,6 +520,27 @@ consecuencia es que la **primera compilación tarda más**; las siguientes no lo
 de rendimiento del dibujo (`cargo test -p proxy-gui --release --test render_perf`) conviene
 correrlos en `release`.
 
+### Versión
+
+La versión que muestra la barra inferior de `proxy-gui` (y `proxy-cli --version`) es la **de la
+etiqueta** de la release, no la de `Cargo.toml`: no hace falta editar ningún archivo para
+publicar una versión nueva.
+
+```bash
+git tag v0.1.10 && git push --tags   # la release compilada dirá 0.1.10
+```
+
+Al compilar, `crates/proxy-core/build.rs` elige la primera de estas fuentes:
+
+1. La variable de entorno `APP_VERSION`, para forzar una (`APP_VERSION=1.2.3 cargo build`).
+2. La etiqueta que se está compilando en GitHub Actions (`refs/tags/v0.1.10`).
+3. `git describe`: en un commit con etiqueta, esa versión (`0.1.9`); tras varios commits más,
+   `0.1.9-3-g565e087` (tres commits después de la `v0.1.9`), para no hacer pasar un
+   desarrollo por la release.
+4. Si no hay etiqueta ni git (por ejemplo, un zip del código), la de `Cargo.toml`.
+
+La `v` inicial de la etiqueta se quita. Solo cuentan las etiquetas con forma `v<número>…`.
+
 El proyecto es un workspace de tres crates:
 
 - `crates/proxy-core`: toda la lógica; no depende de la GUI.
@@ -386,5 +549,6 @@ El proyecto es un workspace de tres crates:
 
 Este repositorio contiene solo el código. Las reglas del proyecto (`constitución`), las
 especificaciones y el diseño viven en el repositorio de especificaciones (SDD), bajo
-`.specify/memory/constitution.md`, `specs/001-local-caching-proxy/` y
-`specs/002-upstream-targets/` y `specs/003-json-body-editor/`.
+`.specify/memory/constitution.md`, `specs/001-local-caching-proxy/`,
+`specs/002-upstream-targets/`, `specs/003-json-body-editor/`, `specs/004-auto-save-recording/` y
+`specs/005-ca-trust-setup/`.

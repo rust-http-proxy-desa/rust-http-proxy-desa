@@ -2,8 +2,10 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::mode::Mode;
+use crate::trust::{Platform, Runner};
 
 /// Default listening port.
 pub const DEFAULT_PORT: u16 = 8080;
@@ -31,6 +33,12 @@ pub struct ProxyConfig {
     /// Extra root certificates (PEM) trusted when talking to real servers,
     /// for private networks and tests. Empty by default.
     pub extra_upstream_roots: Vec<Vec<u8>>,
+    /// None: the real system tools and the real platform; only tests set them.
+    pub trust_runner: Option<Arc<dyn Runner>>,
+    /// None: the platform this runs on; only tests set it (on a Linux machine
+    /// `Platform::current()` is `Other`, which would hide the macOS and Windows
+    /// logic from the tests that use a fake runner).
+    pub trust_platform: Option<Platform>,
 }
 
 impl ProxyConfig {
@@ -44,6 +52,8 @@ impl ProxyConfig {
             initial_mode: Mode::Passthrough,
             initial_set: None,
             extra_upstream_roots: Vec::new(),
+            trust_runner: None,
+            trust_platform: None,
         }
     }
 }

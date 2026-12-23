@@ -1,9 +1,13 @@
-# Compila y empaqueta http-proxy para macOS (Apple Silicon e Intel) y Windows.
+# Compila y empaqueta http-proxy para macOS (Apple Silicon e Intel), Windows y Linux
+# (x86 de 64 bits).
 #
 # - Al subir una etiqueta `v*` (por ejemplo `git tag v0.1.0 && git push --tags`)
-#   crea un borrador de release con los .zip y las sumas SHA-256.
+#   crea un borrador de release con los paquetes (.zip en macOS y Windows, .tar.gz
+#   en Linux) y las sumas SHA-256. La versión que
+#   muestra la aplicación es la de esa etiqueta (la toma `crates/proxy-core/build.rs`
+#   de `GITHUB_REF`), no la de Cargo.toml: no hay que editarla en cada release.
 # - Manualmente (pestaña Actions → Release → Run workflow) o en un pull request
-#   solo genera los .zip como artefactos descargables, sin publicar nada.
+#   solo genera los paquetes como artefactos descargables, sin publicar nada.
 name: Release
 
 on:
@@ -39,6 +43,10 @@ jobs:
             target: x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+          # Linux: se usa `22.04` y no `latest` para que el binario enlace con la
+          # glibc 2.35 y corra en distribuciones de esa edad o posteriores.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v7
 
@@ -50,11 +58,29 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      # Bibliotecas que necesita la interfaz (egui/winit) para compilar en Linux.
+      - name: Dependencias del sistema (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+
       # Las puertas de calidad del proyecto (constitución, principio V).
       - name: Formato y clippy
         run: |
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Principio III de la constitución: el núcleo no depende de la interfaz.
+      # La misma comprobación que `scripts/check.sh`.
+      - name: El núcleo no depende de la interfaz (principio III)
+        shell: bash
+        run: |
+          if cargo tree -p proxy-core --prefix none | grep -E '^(eframe|egui)( |$)'; then
+            echo "proxy-core must not depend on the GUI (principle III)" >&2
+            exit 1
+          fi
 
       # Los tests solo se ejecutan en la arquitectura del runner.
       - name: Tests
@@ -99,10 +125,24 @@ jobs:
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
           Remove-Item -Recurse -Force "dist/$name"
 
+      # `tar` conserva el bit de ejecución de los binarios.
+      - name: Empaquetar (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          name="${{ steps.pkg.outputs.name }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/proxy-gui" \
+             "target/${{ matrix.target }}/release/proxy-cli" \
+             README.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -rf "dist/$name"
+
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pkg.outputs.name }}
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
           if-no-files-found: error
 
   release:
@@ -120,7 +160,7 @@ jobs:
 
       - name: Sumas SHA-256
         working-directory: dist
-        run: sha256sum *.zip > SHA256SUMS.txt
+        run: sha256sum *.zip *.tar.gz > SHA256SUMS.txt
 
       # Se crea como borrador: tú lo revisas y lo publicas a mano.
       - name: Crear el borrador

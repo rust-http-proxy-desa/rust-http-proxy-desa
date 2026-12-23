@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
@@ -43,7 +44,7 @@ fn without_a_known_executable_folder_the_log_falls_back_to_the_config_directory(
 fn the_start_entry_names_the_version_the_executable_and_the_home() {
     let exe = Path::new("app").join("proxy-gui.exe");
     let text = report::start_entry(Some(&exe), Path::new("home"));
-    assert!(text.contains(env!("CARGO_PKG_VERSION")), "{text}");
+    assert!(text.contains(proxy_gui::VERSION), "{text}");
     assert!(text.contains(&exe.display().to_string()), "{text}");
     assert!(text.contains("home home"), "{text}");
     assert!(text.contains("WGPU_BACKEND"), "{text}");
@@ -74,7 +75,12 @@ fn milestones_stall_and_first_frame_go_to_the_log_that_was_set() {
 #[test]
 fn a_window_failure_names_the_error_the_graphics_hint_and_the_log() {
     let log = Path::new("cfg").join("proxy-gui.log");
-    let text = report::dialog_text(&Fatal::Window("no suitable adapter".into()), &log, Ok(()));
+    let text = report::dialog_text(
+        &Fatal::Window("no suitable adapter".into()),
+        &log,
+        Ok(()),
+        true,
+    );
     assert!(text.contains("no suitable adapter"), "{text}");
     assert!(text.contains("WGPU_BACKEND"), "{text}");
     assert!(text.contains(&log.display().to_string()), "{text}");
@@ -84,7 +90,7 @@ fn a_window_failure_names_the_error_the_graphics_hint_and_the_log() {
 fn a_panic_names_the_error_and_says_when_the_log_could_not_be_written() {
     let log = Path::new("cfg").join("proxy-gui.log");
     let error = io::Error::new(io::ErrorKind::PermissionDenied, "access denied");
-    let text = report::dialog_text(&Fatal::Panic("boom".into()), &log, Err(&error));
+    let text = report::dialog_text(&Fatal::Panic("boom".into()), &log, Err(&error), true);
     assert!(text.contains("boom"), "{text}");
     assert!(text.contains("access denied"), "{text}");
     assert!(
@@ -103,4 +109,68 @@ fn panic_payloads_are_turned_into_text() {
 
     let payload = std::panic::catch_unwind(|| std::panic::panic_any(42_u8)).unwrap_err();
     assert_eq!(report::payload_text(&*payload), "unknown panic");
+}
+
+// ---- no graphical session (a Linux server or container) ----
+
+#[test]
+fn without_a_display_the_window_error_suggests_the_cli() {
+    let log = Path::new("cfg").join("proxy-gui.log");
+    let text = report::dialog_text(&Fatal::Window("x".into()), &log, Ok(()), false);
+    for expected in [
+        "No hay una sesión gráfica",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "proxy-cli",
+    ] {
+        assert!(text.contains(expected), "no {expected:?} in:\n{text}");
+    }
+    assert!(text.contains(&log.display().to_string()), "{text}");
+}
+
+#[test]
+fn with_a_display_the_text_is_unchanged() {
+    let log = Path::new("cfg").join("proxy-gui.log");
+    let text = report::dialog_text(&Fatal::Window("x".into()), &log, Ok(()), true);
+    assert!(!text.contains("No hay una sesión gráfica"), "{text}");
+    assert!(text.contains("WGPU_BACKEND"), "{text}");
+}
+
+#[test]
+fn a_panic_never_gets_the_display_hint() {
+    let log = Path::new("cfg").join("proxy-gui.log");
+    let text = report::dialog_text(&Fatal::Panic("boom".into()), &log, Ok(()), false);
+    assert!(!text.contains("No hay una sesión gráfica"), "{text}");
+}
+
+#[test]
+fn has_display_is_always_true_outside_linux() {
+    assert!(report::has_display(false, |_| None));
+}
+
+fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
+    move |name| {
+        pairs
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| OsString::from(value))
+    }
+}
+
+#[test]
+fn on_linux_a_display_variable_is_needed() {
+    assert!(!report::has_display(true, |_| None));
+    assert!(report::has_display(true, env(&[("DISPLAY", ":0")])));
+    assert!(report::has_display(
+        true,
+        env(&[("WAYLAND_DISPLAY", "wayland-0")])
+    ));
+    assert!(
+        !report::has_display(true, env(&[("DISPLAY", "")])),
+        "an empty value is no display"
+    );
+    assert!(!report::has_display(
+        true,
+        env(&[("DISPLAY", ""), ("WAYLAND_DISPLAY", "")])
+    ));
 }
