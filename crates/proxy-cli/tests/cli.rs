@@ -165,7 +165,8 @@ fn ca_env(config: &std::path::Path, extra: &[&str]) -> (i32, String, String) {
 #[test]
 fn ca_env_prints_the_four_snippets_with_the_port_and_the_config_dir() {
     let dir = tempfile::tempdir().unwrap();
-    let (code, stdout, _) = ca_env(dir.path(), &["--port", "9090"]);
+    // The syntax is fixed: without `--shell` it follows the system.
+    let (code, stdout, _) = ca_env(dir.path(), &["--shell", "posix", "--port", "9090"]);
     assert_eq!(code, 0);
     for title in [
         "# Node",
@@ -190,7 +191,7 @@ fn ca_env_prints_the_four_snippets_with_the_port_and_the_config_dir() {
 #[test]
 fn ca_env_uses_8080_by_default() {
     let dir = tempfile::tempdir().unwrap();
-    let (code, stdout, _) = ca_env(dir.path(), &[]);
+    let (code, stdout, _) = ca_env(dir.path(), &["--shell", "posix"]);
     assert_eq!(code, 0);
     assert!(
         stdout.contains("HTTPS_PROXY=http://127.0.0.1:8080"),
@@ -212,6 +213,20 @@ fn ca_env_can_write_powershell() {
     assert_eq!(code, 0);
     assert!(stdout.contains("export "), "{stdout}");
     assert!(!stdout.contains("$env:"), "{stdout}");
+}
+
+#[test]
+fn ca_env_defaults_to_the_syntax_of_the_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, stdout, _) = ca_env(dir.path(), &[]);
+    assert_eq!(code, 0);
+    if cfg!(windows) {
+        assert!(stdout.contains("$env:"), "{stdout}");
+        assert!(!stdout.contains("export "), "{stdout}");
+    } else {
+        assert!(stdout.contains("export "), "{stdout}");
+        assert!(!stdout.contains("$env:"), "{stdout}");
+    }
 }
 
 #[test]
@@ -248,7 +263,7 @@ fn ca_env_creates_the_ca_like_export_does() {
 #[test]
 fn ca_env_notes_are_comments_in_english() {
     let dir = tempfile::tempdir().unwrap();
-    let (_, stdout, _) = ca_env(dir.path(), &[]);
+    let (_, stdout, _) = ca_env(dir.path(), &["--shell", "posix"]);
     let scope: Vec<&str> = stdout
         .lines()
         .filter(|line| line.contains("Affects this terminal only"))
