@@ -28,17 +28,25 @@ fn a_nonsense_width_still_gives_a_column() {
 fn the_cards_are_spread_in_order_over_the_columns() {
     assert_eq!(
         arrange(1),
-        vec![vec![Card::Targets, Card::Sets, Card::Certificate]]
+        vec![vec![
+            Card::Targets,
+            Card::Sets,
+            Card::DataDir,
+            Card::Certificate
+        ]]
     );
     assert_eq!(
         arrange(2),
-        vec![vec![Card::Targets], vec![Card::Sets, Card::Certificate]]
+        vec![
+            vec![Card::Targets],
+            vec![Card::Sets, Card::DataDir, Card::Certificate]
+        ]
     );
     assert_eq!(
         arrange(3),
         vec![
             vec![Card::Targets],
-            vec![Card::Sets],
+            vec![Card::Sets, Card::DataDir],
             vec![Card::Certificate]
         ]
     );
@@ -51,7 +59,7 @@ fn every_card_shows_exactly_once_however_many_columns() {
         shown.sort_by_key(|card| *card as u8);
         assert_eq!(
             shown,
-            vec![Card::Targets, Card::Sets, Card::Certificate],
+            vec![Card::Targets, Card::Sets, Card::DataDir, Card::Certificate],
             "{columns} columns"
         );
     }

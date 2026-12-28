@@ -314,3 +314,70 @@ fn help_lists_ca_env() {
     assert!(stdout.contains("env"), "{stdout}");
     assert!(stdout.contains("export"), "{stdout}");
 }
+
+/// Runs `sets list` with its home in `home`, so the default data folder is
+/// temporary too.
+fn sets_list(home: &std::path::Path, extra: &[&str]) -> (String, String) {
+    let out = cli()
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .args(["--config-dir", home.join("cfg").to_str().unwrap()])
+        .args(extra)
+        .args(["sets", "list"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// A data folder with one set called `name`.
+fn data_with_set(dir: &std::path::Path, name: &str) {
+    std::fs::create_dir_all(dir.join("sets").join(name).join("responses")).unwrap();
+    std::fs::write(
+        dir.join("state.json"),
+        format!(r#"{{"active_set":"{name}"}}"#),
+    )
+    .unwrap();
+}
+
+fn remember(home: &std::path::Path, dir: &std::path::Path) {
+    proxy_core::location::save_preference(&home.join("cfg"), Some(dir)).unwrap();
+}
+
+#[test]
+fn the_remembered_data_folder_is_used_unless_another_is_given() {
+    let home = tempfile::tempdir().unwrap();
+    let (mine, other) = (home.path().join("mine"), home.path().join("other"));
+    data_with_set(&mine, "chosen");
+    data_with_set(&other, "explicit");
+    remember(home.path(), &mine);
+
+    let (stdout, stderr) = sets_list(home.path(), &[]);
+    assert!(stdout.contains("chosen"), "{stdout}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+    let (stdout, _) = sets_list(home.path(), &["--data-dir", other.to_str().unwrap()]);
+    assert!(stdout.contains("explicit"), "{stdout}");
+}
+
+#[test]
+fn a_missing_data_folder_is_warned_about_and_the_default_is_used() {
+    let home = tempfile::tempdir().unwrap();
+    let gone = home.path().join("gone");
+    remember(home.path(), &gone);
+    let (stdout, stderr) = sets_list(home.path(), &[]);
+    let default = home.path().join(".http-proxy").join("data");
+    assert!(stdout.contains("default"), "{stdout}");
+    assert!(
+        stderr.contains(&format!(
+            "warning: data folder {} is not available; using {}",
+            gone.display(),
+            default.display()
+        )),
+        "{stderr}"
+    );
+    assert!(default.is_dir());
+    assert!(!gone.exists());
+}

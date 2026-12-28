@@ -5,11 +5,15 @@
 //! incomplete `opt-level` list in the workspace manifest; the real goal (100 ms)
 //! is checked by the release-only case: `cargo test --release`.
 
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use proxy_core::store::{RequestInfo, ResponseData, StoredResponse};
 use proxy_gui::body_text::{BodyKind, RICH_BODY_BYTES};
+use proxy_gui::editor::EditorState;
 use proxy_gui::json_style::layout;
+use proxy_gui::state::Detail;
 use proxy_gui::theme;
 
 /// About 512 KiB of indented JSON, like the test server of the quickstart.
@@ -116,4 +120,64 @@ fn in_release_a_big_json_follows_typing_within_100_ms() {
         after_typing < Duration::from_millis(100),
         "layout after typing {after_typing:?}"
     );
+}
+
+/// Time to open a stored response of about 500 KiB of gzipped JSON. Its
+/// indented form passes the limit, so it is the longest way: decompress, indent
+/// and compact again.
+fn open_compressed() -> Duration {
+    let record = r#"{"id":1,"name":"Foo","ok":true,"x":1.5e3,"t":[1,null]},"#;
+    let count = (500 * 1024) / record.len();
+    let json = format!("[{}null]", record.repeat(count));
+    assert!(json.len() > 490 * 1024 && json.len() <= RICH_BODY_BYTES);
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(json.as_bytes()).unwrap();
+    let headers = vec![
+        ("content-type".to_string(), "application/json".to_string()),
+        ("content-encoding".to_string(), "gzip".to_string()),
+    ];
+    let detail = Detail {
+        key: "a".repeat(64),
+        recorded: Some(StoredResponse {
+            schema_version: 1,
+            key: "a".repeat(64),
+            request: RequestInfo {
+                method: "GET".into(),
+                url: "http://h/x".into(),
+                body_sha256: "0".repeat(64),
+            },
+            response: ResponseData::from_parts(200, headers, &encoder.finish().unwrap()),
+            recorded_at: Some("t1".into()),
+            edited_at: None,
+            url_warning: false,
+        }),
+        edited: None,
+    };
+    let mut editor = EditorState::default();
+    let started = Instant::now();
+    editor.sync(Some(&detail));
+    let took = started.elapsed();
+    assert!(editor.body_editable());
+    assert_eq!(editor.body.len(), json.len());
+    took
+}
+
+/// Unoptimised, the decompression alone takes most of the time and it varies a
+/// lot with the load of the machine, so this bound only catches a gross
+/// regression. The real goal is checked by the release-only case below.
+#[test]
+fn a_compressed_json_opens_within_the_bound_of_the_profile() {
+    let took = open_compressed();
+    assert!(took < Duration::from_millis(1500), "took {took:?}");
+}
+
+/// SC-006: 100 ms to open it.
+#[cfg(not(debug_assertions))]
+#[test]
+fn in_release_a_compressed_json_opens_within_100_ms() {
+    let best = (0..3)
+        .map(|_| open_compressed())
+        .min()
+        .expect("three attempts");
+    assert!(best < Duration::from_millis(100), "took {best:?}");
 }

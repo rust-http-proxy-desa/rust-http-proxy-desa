@@ -272,7 +272,7 @@ async fn an_unsupported_compression_is_reported_instead_of_shown_as_garbage() {
 
     proxy
         .plain_client()
-        .get(format!("{}/zstd", proxy.base_url()))
+        .get(format!("{}/compress", proxy.base_url()))
         .send()
         .await
         .unwrap();
@@ -281,8 +281,26 @@ async fn an_unsupported_compression_is_reported_instead_of_shown_as_garbage() {
     assert_eq!(view.text, None);
     assert_eq!(
         view.notes,
-        vec![BodyNote::UnsupportedEncoding("zstd".to_string())]
+        vec![BodyNote::UnsupportedEncoding("compress".to_string())]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zstandard_is_shown_decompressed() {
+    let upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Passthrough);
+    root_target(&proxy, &upstream);
+
+    proxy
+        .plain_client()
+        .get(format!("{}/zstd", proxy.base_url()))
+        .send()
+        .await
+        .unwrap();
+    let entry = next_entry(&proxy);
+    let view = exchange_of(&proxy, entry.id).unwrap().response.view();
+    assert_eq!(view.notes, vec![BodyNote::Decompressed("zstd".to_string())]);
+    assert!(view.json);
 }
 
 #[tokio::test(flavor = "multi_thread")]

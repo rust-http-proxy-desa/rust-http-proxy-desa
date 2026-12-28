@@ -22,7 +22,8 @@ const EXIT_START_FAILED: u8 = 2;
     about = "Local caching HTTP proxy (listens on 127.0.0.1 only)"
 )]
 struct Cli {
-    /// Directory with the cache sets [default: ~/.http-proxy/data]
+    /// Directory with the cache sets [default: the one chosen in the app, or
+    /// ~/.http-proxy/data]
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     /// Directory with the local CA [default: ~/.http-proxy/config]
@@ -110,20 +111,39 @@ fn main() -> ExitCode {
             return ExitCode::from(if e.use_stderr() { EXIT_USAGE } else { 0 });
         }
     };
-    let data_dir = cli
-        .data_dir
-        .unwrap_or_else(proxy_core::config::default_data_dir);
     let config_dir = cli
         .config_dir
         .unwrap_or_else(proxy_core::config::default_config_dir);
+    let chosen = cli.data_dir;
+    // Looked up only by the commands that read the data, so the others do not
+    // warn about a folder they never open.
+    let data_dir = || chosen.unwrap_or_else(|| remembered_data_dir(&config_dir));
     match cli.command {
-        Cmd::Run(args) => run(args, data_dir, config_dir),
+        Cmd::Run(args) => {
+            let data_dir = data_dir();
+            run(args, data_dir, config_dir)
+        }
         Cmd::Ca { action } => ca(action, &config_dir),
-        Cmd::Sets { action } => sets(action, &data_dir),
+        Cmd::Sets { action } => sets(action, &data_dir()),
         Cmd::Responses {
             action: ResponsesAction::List { set },
-        } => responses_list(&data_dir, set),
+        } => responses_list(&data_dir(), set),
     }
+}
+
+/// The data folder chosen in the app, or the default one with a warning when it
+/// is not available.
+fn remembered_data_dir(config_dir: &std::path::Path) -> PathBuf {
+    let default = proxy_core::config::default_data_dir();
+    let resolved = proxy_core::location::resolve(config_dir, &default);
+    if let Some(missing) = resolved.unavailable {
+        eprintln!(
+            "warning: data folder {} is not available; using {}",
+            missing.display(),
+            default.display()
+        );
+    }
+    resolved.dir
 }
 
 fn run(args: RunArgs, data_dir: PathBuf, config_dir: PathBuf) -> ExitCode {

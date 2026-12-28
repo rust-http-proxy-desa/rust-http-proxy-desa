@@ -1,9 +1,13 @@
 //! Decision logic: what to do with each request according to the mode.
 //! See contracts/proxy-behavior.md.
 
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::RwLock;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
+    Mutex,
+};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -84,6 +88,11 @@ pub(crate) struct Shared {
     pub trust_busy: AtomicBool,
     /// Simulated network problems, in memory only.
     pub simulations: Simulations,
+    /// Where the choice of data folder is remembered.
+    pub config_dir: PathBuf,
+    pub default_data_dir: PathBuf,
+    /// The chosen data folder that was not available, until another is chosen.
+    pub unavailable_data_dir: Mutex<Option<PathBuf>>,
 }
 
 impl Shared {

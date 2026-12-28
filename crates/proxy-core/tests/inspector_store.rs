@@ -2,7 +2,10 @@
 
 use bytes::Bytes;
 use proxy_core::api::{SaveOutcome, Source};
-use proxy_core::inspector::{BodyNote, Exchange, Inspector, Message, REDACTED};
+use proxy_core::inspector::{
+    BodyNote, Exchange, Inspector, Message, DECODED_BODY_BYTES, REDACTED, RETAINED_BODY_BYTES,
+};
+use proxy_core::store::ResponseData;
 use proxy_core::Mode;
 
 fn exchange(id: u64, response_body: &'static str) -> Exchange {
@@ -192,4 +195,148 @@ fn secret_headers_are_redacted_whatever_their_case() {
     );
     let values: Vec<&str> = message.headers.iter().map(|(_, v)| v.as_str()).collect();
     assert_eq!(values, vec![REDACTED, REDACTED, REDACTED, "ok"]);
+}
+
+#[test]
+fn a_stored_response_keeps_its_headers_and_its_bytes() {
+    let headers = vec![
+        ("content-type".to_string(), "image/png".to_string()),
+        ("x-a".to_string(), "1".to_string()),
+    ];
+    let data = ResponseData::from_parts(200, headers.clone(), &[0xff, 0x00, 0x01]);
+    let message = Message::from_stored(&data).unwrap();
+    assert_eq!(message.headers, headers);
+    assert_eq!(&message.body[..], &[0xff, 0x00, 0x01]);
+    assert_eq!(message.body_len, 3);
+}
+
+#[test]
+fn a_stored_response_is_never_cut() {
+    let body = vec![b'x'; RETAINED_BODY_BYTES + 10];
+    let data = ResponseData::from_parts(200, vec![], &body);
+    let message = Message::from_stored(&data).unwrap();
+    assert!(!message.is_cut());
+    assert_eq!(message.body.len(), body.len());
+}
+
+#[test]
+fn a_stored_response_with_broken_base64_is_an_error() {
+    let mut data = ResponseData::from_parts(200, vec![], &[0xff]);
+    data.body = "not base64!".into();
+    assert!(Message::from_stored(&data).is_err());
+}
+
+/// `{"b":[2,3]}` as a zstd frame with its checksum.
+const ZSTD_JSON: [u8; 24] = [
+    0x28, 0xb5, 0x2f, 0xfd, 0x04, 0x38, 0x59, 0x00, 0x00, 0x7b, 0x22, 0x62, 0x22, 0x3a, 0x5b, 0x32,
+    0x2c, 0x33, 0x5d, 0x7d, 0x66, 0x5c, 0x25, 0x5d,
+];
+
+/// A zstd frame without checksum made of these blocks: `(type, size, data)`,
+/// where type 0 is raw and 1 is a byte repeated `size` times.
+fn zstd_frame(blocks: &[(u32, usize, &[u8])]) -> Vec<u8> {
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x38];
+    for (index, (kind, size, data)) in blocks.iter().enumerate() {
+        let last = u32::from(index + 1 == blocks.len());
+        let header = ((*size as u32) << 3) | (kind << 1) | last;
+        frame.extend_from_slice(&header.to_le_bytes()[..3]);
+        frame.extend_from_slice(data);
+    }
+    frame
+}
+
+fn zstd_view(body: &[u8]) -> proxy_core::inspector::BodyView {
+    response(&[("content-encoding", "zstd")], body).view()
+}
+
+fn failed_zstd() -> BodyNote {
+    BodyNote::DecodeFailed("zstd".to_string())
+}
+
+#[test]
+fn zstandard_is_read() {
+    let view = zstd_view(&ZSTD_JSON);
+    assert_eq!(view.notes, vec![BodyNote::Decompressed("zstd".into())]);
+    assert_eq!(view.size, 11);
+    assert!(view.json);
+}
+
+#[test]
+fn zstandard_frames_follow_one_another_and_the_skippable_ones_are_ignored() {
+    let two = [ZSTD_JSON, ZSTD_JSON].concat();
+    assert_eq!(
+        zstd_view(&two).text.as_deref(),
+        Some(r#"{"b":[2,3]}{"b":[2,3]}"#)
+    );
+    let mut skipping = vec![0x50, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 1, 2, 3];
+    skipping.extend_from_slice(&ZSTD_JSON);
+    let view = zstd_view(&skipping);
+    assert_eq!(view.size, 11);
+    assert_eq!(view.notes, vec![BodyNote::Decompressed("zstd".into())]);
+}
+
+#[test]
+fn damaged_zstandard_is_reported() {
+    let mut wrong_checksum = ZSTD_JSON;
+    wrong_checksum[23] ^= 0x55;
+    let mut trailing = ZSTD_JSON.to_vec();
+    trailing.extend_from_slice(b"junk");
+    let cut_skip = [0x50, 0x2a, 0x4d, 0x18, 9, 0, 0, 0, 1];
+    for bad in [
+        &ZSTD_JSON[..12],
+        &ZSTD_JSON[..20],
+        &wrong_checksum[..],
+        &trailing[..],
+        &cut_skip[..],
+        b"plain text",
+    ] {
+        let view = zstd_view(bad);
+        assert!(view.notes.contains(&failed_zstd()), "{:?}", view.notes);
+    }
+}
+
+#[test]
+fn zstandard_can_be_chained_with_another_compression() {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(b"chained").unwrap();
+    let gzip = encoder.finish().unwrap();
+    let body = zstd_frame(&[(0, gzip.len(), &gzip)]);
+    let view = response(&[("content-encoding", "gzip, zstd")], &body).view();
+    assert_eq!(view.text.as_deref(), Some("chained"));
+    assert_eq!(
+        view.notes,
+        vec![BodyNote::Decompressed("gzip, zstd".into())]
+    );
+}
+
+#[test]
+fn a_zstandard_bomb_stops_at_the_limit() {
+    let block: (u32, usize, &[u8]) = (1, 128 * 1024, b"x");
+    let body = zstd_frame(&vec![block; DECODED_BODY_BYTES / (128 * 1024) + 2]);
+    let view = zstd_view(&body);
+    assert!(
+        view.notes.contains(&BodyNote::DecodedTooLarge),
+        "{:?}",
+        view.notes
+    );
+    assert!(view.size <= DECODED_BODY_BYTES);
+}
+
+#[test]
+fn an_empty_body_is_not_a_broken_compression() {
+    for encoding in ["gzip", "br", "deflate", "zstd"] {
+        let view = response(&[("content-encoding", encoding)], b"").view();
+        assert_eq!(view.text.as_deref(), Some(""), "{encoding}");
+        assert!(view.notes.is_empty(), "{encoding}: {:?}", view.notes);
+    }
+}
+
+#[test]
+fn a_huge_json_is_not_indented() {
+    let text = format!("[{}1]", "1,".repeat(RETAINED_BODY_BYTES / 2));
+    let data = ResponseData::from_parts(200, vec![], text.as_bytes());
+    let view = Message::from_stored(&data).unwrap().view();
+    assert!(!view.json);
+    assert_eq!(view.text.as_deref(), Some(text.as_str()));
 }

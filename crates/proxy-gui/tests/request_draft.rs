@@ -100,10 +100,10 @@ fn a_body_that_is_incomplete_or_unreadable_blocks_the_resend() {
     ));
     assert!(RequestDraft::from_exchange(&cut).is_err());
 
-    let zstd = view(&[("content-encoding", "zstd")], b"\x28\xb5\x2f\xfd");
+    let unknown = view(&[("content-encoding", "compress")], b"\x1f\x9d\x90");
     assert_eq!(
-        request_blocked(&zstd),
-        Some(Blocked::UnsupportedEncoding("zstd".into()))
+        request_blocked(&unknown),
+        Some(Blocked::UnsupportedEncoding("compress".into()))
     );
     let broken = view(&[("content-encoding", "gzip")], b"this is not gzip");
     assert_eq!(

@@ -1,6 +1,6 @@
 //! Execution of the commands sent by a client.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use crate::api::{Command, Event, ResponseSummary, WarningKind};
 use crate::engine::{self, Shared};
 use crate::error::CoreError;
 use crate::key::RequestKey;
+use crate::location::{self, Plan};
 use crate::resend;
 use crate::simulation::{Simulation, SimulationError, TargetRef};
 use crate::store::{Kind, StoredResponse};
@@ -293,6 +294,80 @@ fn delete_target(shared: &Shared, prefix: &str) {
     });
 }
 
+/// Whether the two paths name the same folder.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+fn emit_data_dir(shared: &Shared) {
+    let path = shared.store.root();
+    let is_default = same_dir(&path, &shared.default_data_dir);
+    let unavailable = shared
+        .unavailable_data_dir
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    shared.emitter.emit(Event::DataDir {
+        path,
+        is_default,
+        unavailable,
+    });
+}
+
+/// Remembers `dir` as the data folder; the default one needs no memory.
+fn remember(shared: &Shared, dir: &Path) -> Result<(), CoreError> {
+    let chosen = (!same_dir(dir, &shared.default_data_dir)).then_some(dir);
+    location::save_preference(&shared.config_dir, chosen)?;
+    *shared
+        .unavailable_data_dir
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    Ok(())
+}
+
+fn change_data_dir(shared: &Shared, path: PathBuf, confirmed: Plan) {
+    let refuse = |reason: String| {
+        shared.emitter.emit(Event::DataDirRefused { reason });
+    };
+    // Look again: what was confirmed must be what happens.
+    let current = shared.store.root();
+    let plan = location::inspect(&path, &current, &shared.config_dir);
+    if plan != confirmed {
+        return refuse("la carpeta cambió desde que se revisó; vuelve a elegirla".to_string());
+    }
+    let result = match plan {
+        Plan::Refused(_) => return refuse("esa carpeta no se puede usar".to_string()),
+        Plan::Same => remember(shared, &current).map(|()| emit_data_dir(shared)),
+        Plan::Copy | Plan::UseExisting => shared
+            .store
+            .switch_root(
+                |current| {
+                    if plan == Plan::Copy {
+                        location::copy_data(current, &path)?;
+                    }
+                    Ok::<_, CoreError>(path.clone())
+                },
+                |new| remember(shared, new),
+            )
+            .map(|()| {
+                if plan == Plan::UseExisting {
+                    shared.simulations.clear();
+                }
+                shared.emitter.emit(Event::DataDirChanged);
+                emit_data_dir(shared);
+                emit_sets(shared);
+                emit_responses(shared);
+                emit_targets(shared);
+            }),
+    };
+    if let Err(e) = result {
+        refuse(e.to_string());
+    }
+}
+
 /// Runs one command. `Shutdown` is handled by the caller.
 pub(crate) fn handle_command(shared: &Arc<Shared>, command: Command) {
     match command {
@@ -393,6 +468,12 @@ pub(crate) fn handle_command(shared: &Arc<Shared>, command: Command) {
                 simulations: Vec::new(),
             });
         }
+        Command::GetDataDir => emit_data_dir(shared),
+        Command::InspectDataDir { path } => {
+            let plan = location::inspect(&path, &shared.store.root(), &shared.config_dir);
+            shared.emitter.emit(Event::DataDirPlan { path, plan });
+        }
+        Command::ChangeDataDir { path, plan } => change_data_dir(shared, path, plan),
         Command::Shutdown => {}
     }
 }

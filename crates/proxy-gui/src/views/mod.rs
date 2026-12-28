@@ -3,6 +3,8 @@
 
 pub mod body;
 pub mod clear_cache;
+pub mod data_dir;
+pub mod dialog;
 pub mod editor;
 pub mod exchange;
 pub mod left_column;

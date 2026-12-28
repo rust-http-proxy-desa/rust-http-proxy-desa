@@ -1,12 +1,13 @@
 //! State of the interface and the rules to update it from core events.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use proxy_core::api::{
     Command, Event, ResponseSummary, SaveOutcome, Source, TrafficEntry, WarningKind,
 };
 use proxy_core::inspector::{BodyView, Exchange};
+use proxy_core::location::{Plan, Refusal};
 use proxy_core::resend::{ResendError, ResendRequest};
 use proxy_core::simulation::{Simulation, SimulationError};
 use proxy_core::store::{ClearReport, StoredResponse};
@@ -100,6 +101,46 @@ pub enum Navigation {
     DeleteSet(String),
     /// Go to another screen.
     Screen(Screen),
+    /// Use another data folder, as the plan that was confirmed says.
+    ChangeDataDir { path: PathBuf, plan: Plan },
+}
+
+/// What the interface knows about the data folder (spec 009).
+#[derive(Debug, Default)]
+pub struct DataFolder {
+    /// The folder in use; `None` until the core says.
+    pub path: Option<PathBuf>,
+    pub is_default: bool,
+    /// The folder used when none is chosen.
+    pub default_dir: Option<PathBuf>,
+    /// The chosen folder that was not found.
+    pub unavailable: Option<PathBuf>,
+    /// What is written in the field for another folder.
+    pub typed: String,
+    /// The change waiting for the user to confirm it.
+    pub confirm: Option<(PathBuf, Plan)>,
+    /// A confirmed change that has not finished.
+    pub changing: bool,
+    /// Why the last attempt was not made.
+    pub refusal: Option<String>,
+}
+
+/// Spanish, user-facing reason why a folder cannot be chosen.
+pub fn describe_refusal(refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::NotAbsolute => "Escribe la ruta completa de la carpeta.".to_string(),
+        Refusal::Nested => {
+            "No puede ser una carpeta que contenga a la actual ni estar dentro de ella.".to_string()
+        }
+        Refusal::Config => {
+            "Esa carpeta se mezcla con la del certificado y expondría su clave privada.".to_string()
+        }
+        Refusal::Foreign => {
+            "La carpeta ya tiene un «sets» o un «state.json» que no son de esta aplicación."
+                .to_string()
+        }
+        Refusal::NotWritable(reason) => format!("No se puede escribir en la carpeta: {reason}."),
+    }
 }
 
 /// What happened to an edition the user asked to save; the app uses it to
@@ -203,6 +244,7 @@ pub struct AppState {
     pub ca_cert_path: Option<PathBuf>,
     /// What the certificate card remembers about the trust in the system.
     pub trust: TrustUi,
+    pub data: DataFolder,
 }
 
 /// Address the app must use to reach the proxy.
@@ -336,6 +378,7 @@ impl AppState {
             pending_resend: None,
             ca_cert_path: None,
             trust: TrustUi::new(Platform::current()),
+            data: DataFolder::default(),
         }
     }
 
@@ -432,6 +475,7 @@ impl AppState {
             Navigation::SelectSet(name) => *name != self.active_set,
             Navigation::DeleteSet(name) => *name == self.active_set,
             Navigation::Screen(screen) => *screen != self.screen,
+            Navigation::ChangeDataDir { .. } => true,
         }
     }
 
@@ -479,6 +523,10 @@ impl AppState {
                 self.screen = screen;
                 Vec::new()
             }
+            Navigation::ChangeDataDir { path, plan } => {
+                self.data.changing = true;
+                vec![Command::ChangeDataDir { path, plan }]
+            }
         }
     }
 
@@ -489,6 +537,46 @@ impl AppState {
             Inspected::Loading(id) | Inspected::Gone(id) => Some(*id),
             Inspected::Ready(view) => Some(view.exchange.id),
         }
+    }
+
+    /// Asks what choosing `path` would do.
+    pub fn inspect_data_dir(&mut self, path: PathBuf) -> Command {
+        self.data.refusal = None;
+        Command::InspectDataDir { path }
+    }
+
+    /// The user confirmed the change of folder.
+    pub fn confirm_data_dir(&mut self) -> Vec<Command> {
+        match self.data.confirm.take() {
+            Some((path, plan)) => self.navigate(Navigation::ChangeDataDir { path, plan }),
+            None => Vec::new(),
+        }
+    }
+
+    fn apply_data_dir_plan(&mut self, path: PathBuf, plan: Plan) -> Vec<Command> {
+        match plan {
+            // Choosing the folder in use is how a missing one is forgotten.
+            Plan::Same if self.data.unavailable.is_some() => {
+                return vec![Command::ChangeDataDir { path, plan }];
+            }
+            Plan::Same => self.data.typed.clear(),
+            Plan::Refused(refusal) => self.data.refusal = Some(describe_refusal(&refusal)),
+            Plan::Copy | Plan::UseExisting => self.data.confirm = Some((path, plan)),
+        }
+        Vec::new()
+    }
+
+    /// The data is now another: nothing open or filtered belongs to it.
+    fn apply_data_dir_changed(&mut self) {
+        self.data.changing = false;
+        self.data.confirm = None;
+        self.data.refusal = None;
+        self.data.typed.clear();
+        self.clear_selection();
+        self.inspected_detail = None;
+        self.clear_dialog = None;
+        self.responses_filter.clear();
+        self.reveal = None;
     }
 
     /// Opens the confirmation to empty the active set. It sends nothing.
@@ -709,6 +797,35 @@ impl AppState {
                     Severity::Info,
                     format!("Certificado exportado a {}", path.display()),
                 );
+                Vec::new()
+            }
+            Event::DataDir {
+                path,
+                is_default,
+                unavailable,
+            } => {
+                // Also the answer to choosing the folder already in use.
+                if self.data.unavailable.is_some() && unavailable.is_none() {
+                    self.data.typed.clear();
+                }
+                self.data.path = Some(path);
+                self.data.is_default = is_default;
+                self.data.unavailable = unavailable;
+                self.data.changing = false;
+                Vec::new()
+            }
+            Event::DataDirPlan { path, plan } => self.apply_data_dir_plan(path, plan),
+            Event::DataDirChanged => {
+                self.apply_data_dir_changed();
+                Vec::new()
+            }
+            Event::DataDirRefused { reason } => {
+                self.data.changing = false;
+                let current = self.data.path.as_deref().unwrap_or(Path::new(""));
+                self.data.refusal = Some(format!(
+                    "No se cambió de carpeta: {reason}. Se sigue usando «{}».",
+                    current.display()
+                ));
                 Vec::new()
             }
             Event::CaTrust(state) => {

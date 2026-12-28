@@ -27,6 +27,9 @@ fn proxy_config_has_no_field_for_the_listen_address() {
     let ProxyConfig {
         port: _,
         data_dir: _,
+        // Spec 009: both are folders, not addresses.
+        default_data_dir: _,
+        unavailable_data_dir: _,
         config_dir: _,
         max_body_bytes: _,
         initial_mode: _,

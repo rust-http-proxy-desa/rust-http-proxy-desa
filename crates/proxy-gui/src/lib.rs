@@ -7,6 +7,7 @@
 pub const VERSION: &str = proxy_core::VERSION;
 
 pub mod app;
+pub mod body_edit;
 pub mod body_text;
 pub mod ca_trust;
 pub mod editor;

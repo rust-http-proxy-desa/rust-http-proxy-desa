@@ -288,6 +288,25 @@ pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
     .inner
 }
 
+/// The destructive answer of a window that confirms: filled in red.
+pub fn confirm_danger_button(ui: &mut Ui, text: &str) -> Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for (state, fill) in [
+            (&mut w.inactive, DANGER),
+            (&mut w.hovered, DANGER.gamma_multiply(0.85)),
+            (&mut w.active, DANGER.gamma_multiply(0.7)),
+        ] {
+            state.weak_bg_fill = fill;
+            state.bg_fill = fill;
+            state.bg_stroke = Stroke::NONE;
+            state.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        }
+        ui.add(egui::Button::new(text))
+    })
+    .inner
+}
+
 /// An action that destroys something: red text on a plain background.
 pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
     ui.scope(|ui| {

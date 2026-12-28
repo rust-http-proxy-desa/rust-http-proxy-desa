@@ -6,9 +6,9 @@ use eframe::egui;
 use proxy_core::api::Command;
 
 use super::body;
+use crate::body_edit::BodyEdit;
 use crate::body_text::{editor_kind, BodyKind};
 use crate::editor::EditorState;
-use crate::exchange_edit::Preserved;
 use crate::state::AppState;
 
 /// Draws the editor; returns the commands triggered (save / discard).
@@ -23,19 +23,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, editor: &mut EditorState) -
     ui.label("Cabeceras (una por línea, «nombre: valor»)");
     body::show_editor(ui, "stored-headers", &mut editor.headers, BodyKind::Plain);
     ui.label("Cuerpo");
-    if editor.body_editable() {
-        let kind = editor_kind(&editor.headers, &editor.body);
-        body::show_json_tools(ui, "stored-body", &mut editor.body, kind);
-        body::show_editor(ui, "stored-body", &mut editor.body, kind);
-    } else {
-        let why = if editor.body_is_binary {
-            Preserved::Binary
-        } else {
-            Preserved::TooLarge(editor.body.len())
-        };
-        ui.weak(why.describe());
-        if !editor.body.is_empty() {
-            body::show_viewer(ui, "stored-body-kept", &editor.body, BodyKind::Plain);
+    match &editor.body_edit {
+        BodyEdit::Editable => {
+            let kind = editor_kind(&editor.headers, &editor.body);
+            body::show_json_tools(ui, "stored-body", &mut editor.body, kind);
+            body::show_editor(ui, "stored-body", &mut editor.body, kind);
+        }
+        BodyEdit::Preserved(why) => {
+            ui.weak(why.describe());
+            if !editor.body.is_empty() {
+                body::show_viewer(ui, "stored-body-kept", &editor.body, BodyKind::Plain);
+            }
         }
     }
     if let Some(error) = &editor.error {

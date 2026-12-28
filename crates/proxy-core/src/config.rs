@@ -22,6 +22,11 @@ pub struct ProxyConfig {
     pub port: u16,
     /// Directory holding the cache sets and the active-set state.
     pub data_dir: PathBuf,
+    /// The data directory used when the user has not chosen one.
+    pub default_data_dir: PathBuf,
+    /// The chosen data directory that could not be used at startup, so that
+    /// `data_dir` is the default one instead.
+    pub unavailable_data_dir: Option<PathBuf>,
     /// Directory holding the local CA (kept apart from the cached responses).
     pub config_dir: PathBuf,
     /// Largest response body that will be stored.
@@ -44,9 +49,12 @@ pub struct ProxyConfig {
 impl ProxyConfig {
     /// Builds a configuration with the default port, limits and mode.
     pub fn new(data_dir: impl Into<PathBuf>, config_dir: impl Into<PathBuf>) -> Self {
+        let data_dir = data_dir.into();
         Self {
             port: DEFAULT_PORT,
-            data_dir: data_dir.into(),
+            default_data_dir: data_dir.clone(),
+            unavailable_data_dir: None,
+            data_dir,
             config_dir: config_dir.into(),
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             initial_mode: Mode::Passthrough,

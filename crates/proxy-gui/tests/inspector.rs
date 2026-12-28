@@ -169,7 +169,7 @@ fn sizes_are_short_and_readable() {
 fn every_note_about_a_body_has_a_spanish_text() {
     let notes = [
         BodyNote::Decompressed("gzip".into()),
-        BodyNote::UnsupportedEncoding("zstd".into()),
+        BodyNote::UnsupportedEncoding("compress".into()),
         BodyNote::DecodeFailed("br".into()),
         BodyNote::DecodedTooLarge,
         BodyNote::Binary,
@@ -185,8 +185,8 @@ fn every_note_about_a_body_has_a_spanish_text() {
             "{note:?} has no text"
         );
     }
-    let text = exchange::describe_note(&BodyNote::UnsupportedEncoding("zstd".into()));
-    assert!(text.contains("zstd"), "{text}");
+    let text = exchange::describe_note(&BodyNote::UnsupportedEncoding("compress".into()));
+    assert!(text.contains("compress"), "{text}");
     let text = exchange::describe_note(&BodyNote::CutAtCapture {
         kept: 1024,
         total: 2048,

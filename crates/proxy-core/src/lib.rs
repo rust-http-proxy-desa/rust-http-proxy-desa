@@ -13,6 +13,7 @@ pub mod headers;
 pub mod inspector;
 pub mod jsontext;
 pub mod key;
+pub mod location;
 pub mod mode;
 pub mod resend;
 pub mod secrets;

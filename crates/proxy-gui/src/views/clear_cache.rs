@@ -5,6 +5,7 @@ use proxy_core::api::Command;
 
 use crate::state::AppState;
 use crate::theme;
+use crate::views::dialog::{self, Tone};
 
 /// What the window says, one paragraph per item.
 fn paragraphs(state: &AppState, set: &str) -> Vec<String> {
@@ -44,20 +45,26 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
     let lines = paragraphs(state, &set);
     let (mut confirmed, mut cancelled) = (false, false);
     let id = ui.make_persistent_id("clear-cache-confirm");
-    let modal = egui::Modal::new(id).show(ui.ctx(), |ui| {
-        ui.set_width(320.0);
-        ui.heading("Vaciar la caché");
-        ui.add_space(6.0);
-        for line in &lines {
-            ui.label(line);
-            ui.add_space(4.0);
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            confirmed = theme::danger_button(ui, "Vaciar").clicked();
+    let modal = dialog::show(
+        ui.ctx(),
+        id,
+        Tone::Danger,
+        "Vaciar la caché",
+        |ui| {
+            // The last line is the one that says there is no way back.
+            if let Some((last, rest)) = lines.split_last() {
+                for line in rest {
+                    ui.label(line);
+                }
+                ui.add_space(4.0);
+                dialog::callout(ui, theme::DANGER, last);
+            }
+        },
+        |ui| {
+            confirmed = theme::confirm_danger_button(ui, "Vaciar").clicked();
             cancelled = ui.button("Cancelar").clicked();
-        });
-    });
+        },
+    );
     if confirmed {
         return state.confirm_clear().into_iter().collect();
     }

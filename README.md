@@ -65,8 +65,9 @@ proxy-cli ca export <ruta.pem>                            # certificado para HTT
 proxy-cli ca env [--port N] [--shell posix|powershell]   # fragmentos para Node, curl y Python
 ```
 
-Los datos viven en `~/.http-proxy/data` y la CA en `~/.http-proxy/config`
-(se cambian con `--data-dir` y `--config-dir`).
+Los datos viven en `~/.http-proxy/data`, o en la
+[carpeta que elijas](#carpeta-de-datos), y la CA en `~/.http-proxy/config`
+(en la CLI se cambian con `--data-dir` y `--config-dir`).
 
 ## Conjuntos
 
@@ -243,8 +244,8 @@ ponga lenta; la interfaz lo avisa.
   cabecera aparece con «oculto» en lugar de su valor.
 - La respuesta es la que dio el servidor (o la caché), **sin** las cabeceras CORS que el proxy
   añade para las apps locales.
-- Si el cuerpo venía comprimido (`gzip`, `deflate` o `br`) se muestra descomprimido; el JSON se
-  muestra con sangría, sin cambiar el orden de sus claves. Otras compresiones (`zstd`) y los
+- Si el cuerpo venía comprimido (`gzip`, `deflate`, `br` o `zstd`) se muestra descomprimido;
+  el JSON se muestra con sangría, sin cambiar el orden de sus claves. Otras compresiones y los
   cuerpos binarios se indican, pero no se pueden mostrar como texto.
 - Si la petición también está en *Respuestas guardadas*, el botón *Abrir en respuestas
   guardadas* salta a ella para editarla: cambia al panel *Respuestas
@@ -270,8 +271,16 @@ Detalles del editor:
 - Las cabeceras con valor secreto (`Set-Cookie` y similares) y `X-Proxy-Cache` **no aparecen**
   en el texto; el formulario dice cuáles se omiten. Escribir una cabecera secreta a mano se
   rechaza: no se guardan sesiones.
+- *Respuestas guardadas* muestra y edita también lo que se guardó comprimido (`gzip`,
+  `deflate`, `br` o `zstd`). Si el cuerpo no se puede editar, dice por qué (binario, texto que
+  no es UTF-8, demasiado grande, compresión desconocida o dañada) y deja cambiar el estado y
+  las cabeceras.
 - Si **no tocas el cuerpo**, se conserva tal cual estaba (con su compresión, o sus bytes si era
-  binario o no era UTF-8). Si lo cambias, se guarda como texto sin compresión.
+  binario o no era UTF-8). Si lo cambias, se guarda como texto sin compresión y la cabecera
+  `content-encoding` desaparece. Cambiar esa cabecera sin tocar el cuerpo se rechaza: tu app no
+  podría leer la respuesta.
+- Un JSON que supera los 512 KiB solo por la sangría se muestra compacto, para que se pueda
+  seguir editando.
 - Un cuerpo JSON se colorea mientras lo escribes, aunque todavía esté a medias (por encima de
   512 KiB se edita como texto plano, sin colores).
 - En un cuerpo JSON, *Dar formato* lo reindenta y *Compactar* lo deja en una línea; solo cambian
@@ -435,6 +444,25 @@ terminal donde lo pegas; no se escribe nada en tu perfil ni en el registro.
   una llamada suelta es lo que quieres.
 - Firefox y las aplicaciones Java tienen su propio almacén: ni el sistema ni estos fragmentos los
   cubren.
+
+## Carpeta de datos
+
+En **Configuración → Carpeta de datos** se ve dónde se guardan las respuestas, las ediciones y los
+destinos, y se puede elegir otra carpeta (escribiendo la ruta completa o con «Examinar…») sin
+reiniciar.
+
+- Si la carpeta elegida **no tiene datos**, se copia en ella todo lo guardado. Si **ya los tiene**,
+  se usan tal como están y no se copia nada. Antes de hacerlo se pide confirmación, y la carpeta
+  anterior nunca se borra ni se modifica.
+- No sirven las carpetas que contienen a la actual o están dentro de ella, las que se mezclan con
+  la del certificado, ni las que ya tienen un `sets` o un `state.json` ajenos.
+- La elección se recuerda en `settings.json`, en la carpeta de configuración. La CLI la usa
+  también, salvo que se indique `--data-dir`.
+- Si al arrancar la carpeta elegida no está (un disco sin conectar, por ejemplo), se usa la
+  predeterminada, se avisa en todas las pantallas y la elección se conserva.
+- **Las direcciones guardadas pueden incluir claves o tokens**: tenlo en cuenta si la carpeta se
+  comparte, se sincroniza o se versiona.
+- La aplicación y la CLI abiertas a la vez no se enteran de que la otra cambió de carpeta.
 
 ## Qué se guarda y qué no
 

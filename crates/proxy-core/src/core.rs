@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, RwLock};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -114,6 +114,9 @@ impl Core {
         let (event_tx, event_rx) = mpsc::channel();
         let emitter = Emitter::new(event_tx, notify);
         let shared = Arc::new(Shared {
+            config_dir: config.config_dir.clone(),
+            default_data_dir: config.default_data_dir.clone(),
+            unavailable_data_dir: Mutex::new(config.unavailable_data_dir.clone()),
             mode: RwLock::new(config.initial_mode),
             store,
             upstream,

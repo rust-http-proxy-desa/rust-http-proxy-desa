@@ -4,6 +4,7 @@
 use proxy_core::api::{
     Command, Event, ResponseSummary, SaveOutcome, Source, TrafficEntry, WarningKind,
 };
+use proxy_core::location::Plan;
 use proxy_core::Mode;
 use proxy_gui::state::{AppState, Inspected, Navigation, Screen};
 
@@ -162,4 +163,24 @@ fn what_the_core_reports_does_not_touch_the_drafts() {
     assert!(state.dirty);
     assert_eq!(state.pending, Some(Navigation::Screen(Screen::Settings)));
     assert_eq!(state.inspected, before);
+}
+
+#[test]
+fn changing_the_data_folder_with_unsaved_changes_asks_first() {
+    let mut state = dirty_state();
+    state.dirty = true;
+    state.apply(Event::DataDirPlan {
+        path: "/mnt/mine".into(),
+        plan: Plan::Copy,
+    });
+    assert!(state.confirm_data_dir().is_empty(), "nothing is sent yet");
+    assert!(state.pending.is_some());
+    assert!(!state.data.changing);
+
+    let commands = state.confirm_pending();
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::ChangeDataDir { .. }]
+    ));
+    assert!(state.data.changing);
 }

@@ -7,6 +7,7 @@
 pub enum Card {
     Targets,
     Sets,
+    DataDir,
     Certificate,
 }
 
@@ -35,11 +36,19 @@ pub fn columns_for(width: f32) -> usize {
 /// ever empty and every card shows exactly once.
 pub fn arrange(columns: usize) -> Vec<Vec<Card>> {
     match columns {
-        0 | 1 => vec![vec![Card::Targets, Card::Sets, Card::Certificate]],
-        2 => vec![vec![Card::Targets], vec![Card::Sets, Card::Certificate]],
+        0 | 1 => vec![vec![
+            Card::Targets,
+            Card::Sets,
+            Card::DataDir,
+            Card::Certificate,
+        ]],
+        2 => vec![
+            vec![Card::Targets],
+            vec![Card::Sets, Card::DataDir, Card::Certificate],
+        ],
         _ => vec![
             vec![Card::Targets],
-            vec![Card::Sets],
+            vec![Card::Sets, Card::DataDir],
             vec![Card::Certificate],
         ],
     }

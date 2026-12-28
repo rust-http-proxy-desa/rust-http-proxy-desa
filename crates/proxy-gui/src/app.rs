@@ -10,9 +10,10 @@ use crate::editor::EditorState;
 use crate::exchange_edit::{finish_resend, Drafts};
 use crate::state::{describe_start_error, AppState, Inspected, Screen};
 use crate::theme;
+use crate::views::dialog::{self, Tone};
 use crate::views::settings::SettingsPanels;
 use crate::views::{
-    clear_cache, exchange, left_column, mode_bar, responses, settings, simulation, status,
+    clear_cache, data_dir, exchange, left_column, mode_bar, responses, settings, simulation, status,
 };
 
 /// Default port when `PROXY_PORT` is not set.
@@ -71,10 +72,13 @@ impl ProxyApp {
     }
 
     fn start(&mut self, port: u16) {
-        let mut config = ProxyConfig::new(
-            proxy_core::config::default_data_dir(),
-            proxy_core::config::default_config_dir(),
-        );
+        let config_dir = proxy_core::config::default_config_dir();
+        let default_dir = proxy_core::config::default_data_dir();
+        let resolved = proxy_core::location::resolve(&config_dir, &default_dir);
+        let mut config = ProxyConfig::new(resolved.dir, config_dir);
+        config.default_data_dir = default_dir.clone();
+        config.unavailable_data_dir = resolved.unavailable;
+        self.state.data.default_dir = Some(default_dir);
         config.port = port;
         config.initial_mode = self.state.mode;
         let ctx = self.ctx.clone();
@@ -85,6 +89,7 @@ impl ProxyApp {
                 self.state.ca_cert_path = Some(handle.ca_certificate_path());
                 self.handle = Some(handle);
                 self.start_error = None;
+                self.send([Command::GetDataDir]);
             }
             Err(e) => {
                 let message = describe_start_error(&e);
@@ -140,21 +145,19 @@ impl ProxyApp {
         let id = ui.make_persistent_id("unsaved-changes");
         let mut keep_editing = false;
         let mut discard = false;
-        let modal = egui::Modal::new(id).show(ui.ctx(), |ui| {
-            ui.set_width(320.0);
-            ui.heading("Cambios sin guardar");
-            ui.add_space(6.0);
-            ui.label("Hay cambios sin guardar. Si sigues, se perderán.");
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if theme::danger_button(ui, "Descartar y continuar").clicked() {
-                    discard = true;
-                }
-                if ui.button("Seguir editando").clicked() {
-                    keep_editing = true;
-                }
-            });
-        });
+        let modal = dialog::show(
+            ui.ctx(),
+            id,
+            Tone::Caution,
+            "Cambios sin guardar",
+            |ui| {
+                ui.label("Hay cambios sin guardar. Si sigues, se perderán.");
+            },
+            |ui| {
+                discard = theme::confirm_danger_button(ui, "Descartar y continuar").clicked();
+                keep_editing = ui.button("Seguir editando").clicked();
+            },
+        );
         if discard {
             self.drafts.clear();
             self.editor.revert();
@@ -232,6 +235,14 @@ impl eframe::App for ProxyApp {
                     commands.extend(simulation::show(ui, &mut self.state));
                 });
         }
+        // Likewise while the chosen data folder is missing.
+        if self.state.data.unavailable.is_some() {
+            egui::Panel::top("data_dir_bar")
+                .frame(bar_frame(ui, 4))
+                .show(ui, |ui| {
+                    commands.extend(data_dir::show_banner(ui, &mut self.state));
+                });
+        }
         egui::Panel::bottom("status_bar")
             .frame(bar_frame(ui, 6))
             .show(ui, |ui| {
@@ -250,6 +261,7 @@ impl eframe::App for ProxyApp {
         }
         commands.extend(self.show_unsaved_warning(ui));
         commands.extend(clear_cache::show(ui, &mut self.state));
+        commands.extend(data_dir::show_confirm(ui, &mut self.state));
         self.send(commands);
     }
 

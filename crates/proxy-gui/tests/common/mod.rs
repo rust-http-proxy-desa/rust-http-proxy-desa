@@ -11,7 +11,7 @@ use proxy_gui::exchange_edit::Drafts;
 use proxy_gui::state::AppState;
 use proxy_gui::views::settings::{self, SettingsPanels};
 use proxy_gui::views::{
-    clear_cache, exchange, left_column, responses, simulation, status, traffic,
+    clear_cache, data_dir, exchange, left_column, responses, simulation, status, traffic,
 };
 
 pub const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -173,6 +173,21 @@ impl ListScreen {
     /// The window that confirms emptying the cache.
     pub fn clear_dialog(state: AppState) -> Self {
         Self::new(state, clear_cache::show, 400.0)
+    }
+
+    /// The settings card of the data folder.
+    pub fn data_dir_card(state: AppState) -> Self {
+        Self::new(state, data_dir::show, 700.0)
+    }
+
+    /// The window that confirms changing the data folder.
+    pub fn data_dir_confirm(state: AppState) -> Self {
+        Self::new(state, data_dir::show_confirm, 600.0)
+    }
+
+    /// The warning shown while the chosen data folder is missing.
+    pub fn data_dir_banner(state: AppState) -> Self {
+        Self::new(state, data_dir::show_banner, 900.0)
     }
 
     /// Clicks at a point of the screen.

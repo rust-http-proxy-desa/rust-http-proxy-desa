@@ -289,7 +289,7 @@ fn show_request_form(ui: &mut egui::Ui, context: &mut Context<'_>) {
     }
     ui.add_space(4.0);
     theme::caption(ui, "Cuerpo");
-    match draft.body_edit {
+    match &draft.body_edit {
         BodyEdit::Editable => {
             let kind = editor_kind(&draft.headers, &draft.body);
             body::show_json_tools(ui, "request-draft-body", &mut draft.body, kind);
@@ -411,7 +411,7 @@ fn show_response_form(ui: &mut egui::Ui, context: &mut Context<'_>) {
     }
     ui.add_space(4.0);
     theme::caption(ui, "Cuerpo");
-    match draft.body_edit {
+    match &draft.body_edit {
         BodyEdit::Editable => {
             let kind = editor_kind(&draft.headers, &draft.body);
             body::show_json_tools(ui, "response-draft-body", &mut draft.body, kind);

@@ -7,17 +7,18 @@ pub mod targets;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{RwLock, RwLockReadGuard};
 
 pub use response::{BodyEncoding, RequestInfo, ResponseData, StoredResponse, SCHEMA_VERSION};
+use sets::{open_active, set_exists};
 
 use crate::error::{CoreError, Result};
 use crate::key::RequestKey;
 
-const STATE_FILE: &str = "state.json";
-const SETS_DIR: &str = "sets";
-const RESPONSES_DIR: &str = "responses";
-const OVERRIDES_DIR: &str = "overrides";
+pub(crate) const STATE_FILE: &str = "state.json";
+pub(crate) const SETS_DIR: &str = "sets";
+pub(crate) const RESPONSES_DIR: &str = "responses";
+pub(crate) const OVERRIDES_DIR: &str = "overrides";
 /// Name of the set created when none exists.
 pub const DEFAULT_SET: &str = "default";
 
@@ -42,7 +43,9 @@ pub struct ClearReport {
 /// The cache on disk. Cheap to share behind an `Arc`.
 #[derive(Debug)]
 pub struct Store {
-    root: PathBuf,
+    /// Held for reading by every operation on files while it lasts, so a
+    /// change of folder never catches one half way.
+    root: RwLock<PathBuf>,
     active: RwLock<String>,
 }
 
@@ -63,51 +66,49 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn set_dir(root: &Path, name: &str) -> PathBuf {
+    root.join(SETS_DIR).join(name)
+}
+
 impl Store {
     /// Opens (creating if needed) the store under `root`. `preferred_set`
     /// overrides the active set remembered in `state.json`.
     pub fn open(root: impl Into<PathBuf>, preferred_set: Option<&str>) -> Result<Self> {
-        let root = root.into();
-        fs::create_dir_all(root.join(SETS_DIR))?;
-        let store = Self {
-            root,
-            active: RwLock::new(String::new()),
-        };
-        let remembered = store.read_state();
-        let wanted = preferred_set.map(str::to_string).or(remembered);
-        let active = match wanted {
-            Some(name) if store.set_exists(&name) => name,
-            Some(name) if preferred_set == Some(name.as_str()) => {
-                store.create_set(&name)?;
-                name
-            }
-            _ => store.first_set_or_default()?,
-        };
-        store.set_active(&active)?;
-        Ok(store)
+        let root: PathBuf = root.into();
+        let active = open_active(&root, preferred_set)?;
+        Ok(Self {
+            root: RwLock::new(root),
+            active: RwLock::new(active),
+        })
     }
 
-    fn state_path(&self) -> PathBuf {
-        self.root.join(STATE_FILE)
+    /// The lock is not reentrant: an operation that holds it calls no other
+    /// operation that takes it.
+    pub(crate) fn lock_root(&self) -> RwLockReadGuard<'_, PathBuf> {
+        self.root.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn read_state(&self) -> Option<String> {
-        let text = fs::read_to_string(self.state_path()).ok()?;
-        let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-        value.get("active_set")?.as_str().map(str::to_string)
+    /// The data folder in use.
+    pub fn root(&self) -> PathBuf {
+        self.lock_root().clone()
     }
 
-    pub(crate) fn write_state(&self, active: &str) -> Result<()> {
-        let json = serde_json::json!({ "active_set": active });
-        write_atomic(&self.state_path(), json.to_string().as_bytes())
-    }
-
-    pub(crate) fn set_dir(&self, name: &str) -> PathBuf {
-        self.root.join(SETS_DIR).join(name)
-    }
-
-    pub(crate) fn sets_dir(&self) -> PathBuf {
-        self.root.join(SETS_DIR)
+    /// Changes the data folder. `prepare` gets the current one and returns the
+    /// new one; `commit` runs once the new one is ready to be used. While they
+    /// run nothing is read or written, so nothing can end up only in the old
+    /// folder. Any error leaves the store as it was.
+    pub fn switch_root<E: From<CoreError>>(
+        &self,
+        prepare: impl FnOnce(&Path) -> std::result::Result<PathBuf, E>,
+        commit: impl FnOnce(&Path) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let mut root = self.root.write().unwrap_or_else(|e| e.into_inner());
+        let new = prepare(&root)?;
+        let active = open_active(&new, None)?;
+        commit(&new)?;
+        *root = new;
+        *self.active.write().unwrap_or_else(|e| e.into_inner()) = active;
+        Ok(())
     }
 
     pub(crate) fn active_lock(&self) -> &RwLock<String> {
@@ -122,12 +123,12 @@ impl Store {
             .clone()
     }
 
-    fn entry_path(&self, set: &str, kind: Kind, key: &RequestKey) -> PathBuf {
+    fn entry_path(root: &Path, set: &str, kind: Kind, key: &RequestKey) -> PathBuf {
         let dir = match kind {
             Kind::Recorded => RESPONSES_DIR,
             Kind::Edited => OVERRIDES_DIR,
         };
-        self.set_dir(set).join(dir).join(format!("{key}.json"))
+        set_dir(root, set).join(dir).join(format!("{key}.json"))
     }
 
     /// Writes a validated entry atomically.
@@ -135,17 +136,19 @@ impl Store {
         entry.validate()?;
         let key = RequestKey::parse(&entry.key)
             .ok_or_else(|| CoreError::InvalidResponse("bad key".to_string()))?;
-        if !self.set_exists(set) {
+        let json = serde_json::to_vec_pretty(entry)?;
+        let root = self.lock_root();
+        if !set_exists(&root, set) {
             return Err(CoreError::SetNotFound(set.to_string()));
         }
-        let json = serde_json::to_vec_pretty(entry)?;
-        write_atomic(&self.entry_path(set, kind, &key), &json)
+        write_atomic(&Self::entry_path(&root, set, kind, &key), &json)
     }
 
     /// Reads an entry. A missing file is `Ok(None)`; an unreadable or invalid
     /// one is `Err(CoreError::Corrupt)` so the caller can warn and go on.
     pub fn read(&self, set: &str, kind: Kind, key: &RequestKey) -> Result<Option<StoredResponse>> {
-        let path = self.entry_path(set, kind, key);
+        let root = self.lock_root();
+        let path = Self::entry_path(&root, set, kind, key);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -171,7 +174,8 @@ impl Store {
 
     /// Deletes an entry; returns whether it existed.
     pub fn delete(&self, set: &str, kind: Kind, key: &RequestKey) -> Result<bool> {
-        match fs::remove_file(self.entry_path(set, kind, key)) {
+        let root = self.lock_root();
+        match fs::remove_file(Self::entry_path(&root, set, kind, key)) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
@@ -180,7 +184,7 @@ impl Store {
 
     /// Whether `set` has an edit file for `key`, readable or not.
     pub fn has_edit(&self, set: &str, key: &RequestKey) -> bool {
-        self.entry_path(set, Kind::Edited, key)
+        Self::entry_path(&self.lock_root(), set, Kind::Edited, key)
             .symlink_metadata()
             .is_ok()
     }
@@ -190,12 +194,13 @@ impl Store {
     /// Unlike [`Store::keys`] it fails on a folder that cannot be read, or it
     /// would report an empty set as a success.
     pub fn clear_responses(&self, set: &str) -> Result<ClearReport> {
-        if !self.set_exists(set) {
+        let root = self.lock_root();
+        if !set_exists(&root, set) {
             return Err(CoreError::SetNotFound(set.to_string()));
         }
         let mut files = Vec::new();
         for dir in [RESPONSES_DIR, OVERRIDES_DIR] {
-            let read = match fs::read_dir(self.set_dir(set).join(dir)) {
+            let read = match fs::read_dir(set_dir(&root, set).join(dir)) {
                 Ok(read) => read,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.into()),
@@ -235,9 +240,10 @@ impl Store {
 
     /// Keys with a recorded response or an edit in `set`, sorted.
     pub fn keys(&self, set: &str) -> Result<Vec<RequestKey>> {
+        let root = self.lock_root();
         let mut keys = std::collections::BTreeSet::new();
         for dir in [RESPONSES_DIR, OVERRIDES_DIR] {
-            let Ok(read) = fs::read_dir(self.set_dir(set).join(dir)) else {
+            let Ok(read) = fs::read_dir(set_dir(&root, set).join(dir)) else {
                 continue;
             };
             for item in read.flatten() {

@@ -6,9 +6,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{write_atomic, Store};
+use super::{set_dir, set_exists, write_atomic, Store};
 use crate::error::{CoreError, Result};
 use crate::targets::{Target, TargetError};
+use std::path::Path;
 
 /// Name of the file inside a set directory.
 const TARGETS_FILE: &str = "targets.json";
@@ -21,18 +22,22 @@ struct TargetsFile {
     targets: Vec<Target>,
 }
 
+fn targets_path(root: &Path, set: &str) -> PathBuf {
+    set_dir(root, set).join(TARGETS_FILE)
+}
+
+fn check_set(root: &Path, set: &str) -> Result<()> {
+    if set_exists(root, set) {
+        Ok(())
+    } else {
+        Err(CoreError::SetNotFound(set.to_string()))
+    }
+}
+
 impl Store {
     /// Path of the targets file of `set` (it may not exist).
     pub fn targets_path(&self, set: &str) -> PathBuf {
-        self.set_dir(set).join(TARGETS_FILE)
-    }
-
-    fn check_set(&self, set: &str) -> Result<()> {
-        if self.set_exists(set) {
-            Ok(())
-        } else {
-            Err(CoreError::SetNotFound(set.to_string()))
-        }
+        targets_path(&self.lock_root(), set)
     }
 
     /// Reads the targets of `set`, sorted by prefix.
@@ -41,8 +46,9 @@ impl Store {
     /// `CoreError::Corrupt`, so the caller can warn and go on without targets.
     /// The file is read on every call: edits made by hand apply at once.
     pub fn read_targets(&self, set: &str) -> Result<Vec<Target>> {
-        self.check_set(set)?;
-        let path = self.targets_path(set);
+        let root = self.lock_root();
+        check_set(&root, set)?;
+        let path = targets_path(&root, set);
         let corrupt = |reason: String| CoreError::Corrupt {
             path: path.clone(),
             reason,
@@ -78,7 +84,8 @@ impl Store {
     /// Validates, normalizes and writes `targets` (sorted by prefix) atomically.
     /// On any error the previous file is left untouched.
     pub fn write_targets(&self, set: &str, targets: &[Target]) -> Result<()> {
-        self.check_set(set)?;
+        let root = self.lock_root();
+        check_set(&root, set)?;
         let mut seen = HashSet::new();
         let mut list = Vec::with_capacity(targets.len());
         for raw in targets {
@@ -93,6 +100,6 @@ impl Store {
             schema_version: SCHEMA_VERSION,
             targets: list,
         })?;
-        write_atomic(&self.targets_path(set), &json)
+        write_atomic(&targets_path(&root, set), &json)
     }
 }

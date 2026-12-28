@@ -12,8 +12,11 @@ use std::sync::Mutex;
 
 use bytes::Bytes;
 use hyper::header::HeaderMap;
+use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+use ruzstd::decoding::StreamingDecoder;
 
 use crate::api::{SaveOutcome, Source};
+use crate::error::Result;
 use crate::headers;
 use crate::mode::Mode;
 use crate::secrets;
@@ -28,6 +31,11 @@ pub const RETAINED_BYTES: usize = 64 * 1024 * 1024;
 pub const RETAINED_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Largest size a compressed body may reach once decompressed for display.
 pub const DECODED_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Longest text that is indented for reading; a longer one is shown as it is.
+/// Indenting runs on the thread that draws, and a stored response can be much
+/// bigger than what the inspector keeps.
+const PRETTY_INPUT_BYTES: usize = RETAINED_BODY_BYTES;
 
 /// Value that replaces the one of a header that carries a secret.
 pub const REDACTED: &str = "[redacted]";
@@ -181,6 +189,21 @@ impl Message {
         Self::build(headers.iter().cloned(), body, RETAINED_BODY_BYTES)
     }
 
+    /// A stored response, whole: unlike what the inspector keeps, it is never
+    /// cut, so editing it cannot lose part of its body.
+    pub fn from_stored(response: &ResponseData) -> Result<Self> {
+        let body = Bytes::from(response.body_bytes()?);
+        Ok(Self {
+            headers: response
+                .headers
+                .iter()
+                .map(|(name, value)| (name.clone(), redact(name, value.clone())))
+                .collect(),
+            body_len: body.len(),
+            body,
+        })
+    }
+
     fn build(headers: impl Iterator<Item = (String, String)>, body: &Bytes, limit: usize) -> Self {
         Self {
             headers: headers
@@ -232,6 +255,15 @@ impl Message {
                 total: self.body_len,
             });
         }
+        // A 204 or a 304 may declare the encoding of a body it does not have.
+        if self.body.is_empty() && !self.is_cut() {
+            return BodyView {
+                text: Some(String::new()),
+                size: 0,
+                notes,
+                json: false,
+            };
+        }
         let mut data = self.body.to_vec();
         let encodings = self.encodings();
         let mut applied = Vec::new();
@@ -279,7 +311,7 @@ impl Message {
         };
         let mut json = false;
         let text = text.map(|text| {
-            if !self.looks_like_json(&text) {
+            if text.len() > PRETTY_INPUT_BYTES || !self.looks_like_json(&text) {
                 return text;
             }
             match crate::jsontext::pretty(&text) {
@@ -344,6 +376,53 @@ fn inflate(reader: impl Read) -> Step {
     Step { bytes, outcome }
 }
 
+/// Decompresses every Zstandard frame of `input`. The decoder reads one frame
+/// at a time and does not check the checksum, so both are done here.
+fn unzstd(mut input: &[u8]) -> Step {
+    let mut bytes = Vec::new();
+    let failed = |bytes| Step {
+        bytes,
+        outcome: Outcome::Failed,
+    };
+    while !input.is_empty() {
+        let mut decoder = match StreamingDecoder::new(&mut input) {
+            Ok(decoder) => decoder,
+            Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                length,
+                ..
+            })) => {
+                let Some(rest) = input.get(length as usize..) else {
+                    return failed(bytes);
+                };
+                input = rest;
+                continue;
+            }
+            Err(_) => return failed(bytes),
+        };
+        // One byte more than the limit tells that the limit was passed.
+        let room = (DECODED_BODY_BYTES + 1 - bytes.len()) as u64;
+        if (&mut decoder).take(room).read_to_end(&mut bytes).is_err() {
+            return failed(bytes);
+        }
+        if bytes.len() > DECODED_BODY_BYTES {
+            bytes.truncate(DECODED_BODY_BYTES);
+            return Step {
+                bytes,
+                outcome: Outcome::TooLarge,
+            };
+        }
+        let frame = decoder.into_frame_decoder();
+        let expected = frame.get_checksum_from_data();
+        if expected.is_some() && expected != frame.get_calculated_checksum() {
+            return failed(bytes);
+        }
+    }
+    Step {
+        bytes,
+        outcome: Outcome::Complete,
+    }
+}
+
 /// Undoes one `Content-Encoding`; `None` when it is not supported.
 fn decode_step(encoding: &str, input: &[u8]) -> Option<Step> {
     match encoding {
@@ -357,6 +436,7 @@ fn decode_step(encoding: &str, input: &[u8]) -> Option<Step> {
                 Some(zlib)
             }
         }
+        "zstd" => Some(unzstd(input)),
         "br" => Some(inflate(brotli_decompressor::Decompressor::new(input, 4096))),
         _ => None,
     }

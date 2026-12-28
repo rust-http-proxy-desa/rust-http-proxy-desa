@@ -4,6 +4,7 @@
 use eframe::egui;
 use proxy_core::api::Command;
 
+use super::data_dir;
 use super::sets::SetsPanel;
 use super::status::CaPanel;
 use super::targets::TargetsPanel;
@@ -69,6 +70,10 @@ fn show_card(
             "Conjuntos",
             "Cada conjunto guarda sus propias respuestas y destinos.",
         ),
+        Card::DataDir => (
+            "Carpeta de datos",
+            "Dónde se guardan las respuestas, las ediciones y los destinos.",
+        ),
         Card::Certificate => (
             "Certificado HTTPS",
             "Instálalo y confía en él para que la app acepte el HTTPS del proxy.",
@@ -79,6 +84,7 @@ fn show_card(
         match card {
             Card::Targets => commands.extend(panels.targets.show(ui, state)),
             Card::Sets => commands.extend(panels.sets.show(ui, state)),
+            Card::DataDir => commands.extend(data_dir::show(ui, state)),
             Card::Certificate => commands.extend(panels.ca.show(ui, state)),
         }
     });

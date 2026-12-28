@@ -1,10 +1,12 @@
 //! Logic of the response editor (FR-007): turns a stored response into
 //! editable text and the text back into a response to save.
 
+use bytes::Bytes;
 use proxy_core::headers::is_forbidden;
-use proxy_core::store::{BodyEncoding, ResponseData, StoredResponse};
+use proxy_core::inspector::Message;
+use proxy_core::store::{ResponseData, StoredResponse};
 
-use crate::body_text::RICH_BODY_BYTES;
+use crate::body_edit::{body_edit_of, edited_response, BodyEdit, Preserved};
 use crate::state::Detail;
 
 /// Text fields of the editor plus the response they were loaded from.
@@ -12,16 +14,24 @@ use crate::state::Detail;
 pub struct EditorState {
     pub status: String,
     pub headers: String,
+    /// The body as shown: decompressed and, for JSON, indented.
     pub body: String,
-    /// The body is not valid UTF-8 and is shown but not editable.
-    pub body_is_binary: bool,
-    /// The body is a text above `RICH_BODY_BYTES`: it is loaded whole to be
-    /// shown, but it is kept as it is.
-    pub body_too_large: bool,
+    pub body_edit: BodyEdit,
     /// Message shown under the editor when the text cannot be saved.
     pub error: Option<String>,
     base: Option<StoredResponse>,
     stamp: Option<(String, Option<String>, Option<String>)>,
+    /// The texts as they were shown, to know whether they changed.
+    initial: Initial,
+    /// The stored bytes, compressed if they were; `None` if unreadable.
+    original_body: Option<Bytes>,
+}
+
+#[derive(Debug, Default)]
+struct Initial {
+    status: String,
+    headers: String,
+    body: String,
 }
 
 /// Formats headers as one `name: value` line each.
@@ -102,39 +112,50 @@ impl EditorState {
     }
 
     fn load(&mut self, entry: &StoredResponse) {
-        self.status = entry.response.status.to_string();
-        self.headers = format_headers(&entry.response.headers);
-        self.body_is_binary = entry.response.body_encoding == BodyEncoding::Base64;
-        self.body = if self.body_is_binary {
-            String::new()
-        } else {
-            entry.response.body.clone()
+        let (body_edit, body, original_body) = match Message::from_stored(&entry.response) {
+            Ok(message) => {
+                let (body_edit, body) = body_edit_of(&message, &message.view());
+                (body_edit, body, Some(message.body))
+            }
+            Err(_) => {
+                let why = Preserved::DecodeFailed("base64".to_string());
+                (BodyEdit::Preserved(why), String::new(), None)
+            }
         };
-        self.body_too_large = !self.body_is_binary && self.body.len() > RICH_BODY_BYTES;
-        self.error = None;
+        self.initial = Initial {
+            status: entry.response.status.to_string(),
+            headers: format_headers(&entry.response.headers),
+            body,
+        };
+        self.body_edit = body_edit;
+        self.original_body = original_body;
         self.base = Some(entry.clone());
+        self.revert();
     }
 
-    /// Whether the body can be changed here: it is neither binary nor too big.
+    /// Whether the body can be changed here.
     pub fn body_editable(&self) -> bool {
-        !self.body_is_binary && !self.body_too_large
+        self.body_edit == BodyEdit::Editable
     }
 
-    /// Whether a field differs from the response it was loaded from.
+    fn body_changed(&self) -> bool {
+        self.body_editable() && self.body != self.initial.body
+    }
+
+    /// Whether a field differs from what was shown when it was loaded.
     pub fn is_dirty(&self) -> bool {
-        let Some(base) = &self.base else {
-            return false;
-        };
-        self.status != base.response.status.to_string()
-            || self.headers != format_headers(&base.response.headers)
-            || (self.body_editable() && self.body != base.response.body)
+        self.base.is_some()
+            && (self.status != self.initial.status
+                || self.headers != self.initial.headers
+                || self.body_changed())
     }
 
-    /// Restores the fields from the response they were loaded from.
+    /// Restores the fields as they were shown when they were loaded.
     pub fn revert(&mut self) {
-        if let Some(base) = self.base.clone() {
-            self.load(&base);
-        }
+        self.status = self.initial.status.clone();
+        self.headers = self.initial.headers.clone();
+        self.body = self.initial.body.clone();
+        self.error = None;
     }
 
     /// Builds the response to save from the current text.
@@ -152,14 +173,21 @@ impl EditorState {
             return Err("El estado debe ser un número entre 100 y 599".to_string());
         }
         let headers = parse_headers(&self.headers)?;
-        let response = if !self.body_editable() {
-            ResponseData {
+        let response = match &self.original_body {
+            Some(original) => edited_response(
+                status,
+                headers,
+                &parse_header_lines(&self.initial.headers)?,
+                &self.body_edit,
+                &self.body,
+                self.body_changed(),
+                original,
+            )?,
+            None => ResponseData {
                 status,
                 headers,
                 ..base.response.clone()
-            }
-        } else {
-            ResponseData::from_parts(status, headers, self.body.as_bytes())
+            },
         };
         Ok(StoredResponse {
             response,

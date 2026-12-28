@@ -9,11 +9,14 @@ use proxy_core::api::Command;
 use proxy_core::headers;
 use proxy_core::inspector::{BodyNote, BodyView, Exchange, Message};
 use proxy_core::resend::{ResendBody, ResendRequest};
-use proxy_core::store::{ResponseData, StoredResponse};
+use proxy_core::store::StoredResponse;
 
-use crate::body_text::{size_text, RICH_BODY_BYTES};
+use crate::body_edit::{body_edit_of, edited_response, encoding_label};
+use crate::body_text::size_text;
 use crate::editor::{format_headers, parse_header_lines, parse_headers};
 use crate::state::{AppState, DraftEvent, ExchangeView, Navigation};
+
+pub use crate::body_edit::{BodyEdit, Preserved};
 
 /// Where the text of a draft came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,42 +25,6 @@ pub enum Origin {
     Exchange,
     /// The edition already saved for that request (FR-008).
     Edition,
-}
-
-/// Why a body is shown but cannot be edited here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Preserved {
-    Binary,
-    NotUtf8,
-    /// A text above the limit for colours and editing, of this many bytes.
-    TooLarge(usize),
-}
-
-impl Preserved {
-    /// Why the body is not edited, in Spanish, for the user.
-    pub fn describe(&self) -> String {
-        match self {
-            Preserved::Binary => {
-                "El cuerpo es binario: se conserva tal cual y no se puede editar aquí.".to_string()
-            }
-            Preserved::NotUtf8 => {
-                "El texto no es UTF-8 válido: se conserva tal cual y no se puede editar aquí."
-                    .to_string()
-            }
-            Preserved::TooLarge(bytes) => format!(
-                "El cuerpo ocupa {}: se muestra completo pero no se edita; se conserva tal cual.",
-                size_text(*bytes)
-            ),
-        }
-    }
-}
-
-/// Whether the body of a draft can be edited.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BodyEdit {
-    Editable,
-    /// The body is kept as it is; status and headers can still be edited.
-    Preserved(Preserved),
 }
 
 /// Why no edition is offered (FR-012).
@@ -99,16 +66,6 @@ impl Blocked {
     }
 }
 
-/// The encodings of a message, for a message about its body.
-fn encoding_label(message: &Message) -> String {
-    message
-        .header("content-encoding")
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("?")
-        .to_string()
-}
-
 /// Whether the body of `message` is incomplete or unreadable, from what the
 /// inspector noted when it turned it into text.
 fn body_blocked(message: &Message, view: &BodyView) -> Option<Blocked> {
@@ -136,21 +93,6 @@ pub fn response_blocked(view: &ExchangeView) -> Option<Blocked> {
         return Some(Blocked::NoResponse);
     }
     body_blocked(&view.exchange.response, &view.response_body)
-}
-
-/// How the body of a message is edited, and the text to show for it.
-fn body_edit_of(view: &BodyView) -> (BodyEdit, String) {
-    let text = view.text.clone().unwrap_or_default();
-    let edit = if view.notes.contains(&BodyNote::Binary) {
-        BodyEdit::Preserved(Preserved::Binary)
-    } else if view.notes.contains(&BodyNote::NotUtf8) {
-        BodyEdit::Preserved(Preserved::NotUtf8)
-    } else if text.len() > RICH_BODY_BYTES {
-        BodyEdit::Preserved(Preserved::TooLarge(text.len()))
-    } else {
-        BodyEdit::Editable
-    };
-    (edit, text)
 }
 
 /// `Se omite 1 cabecera…` / `Se omiten 2 cabeceras…`, with `rest` after the count.
@@ -205,12 +147,8 @@ impl ResponseDraft {
     ) -> Result<Self, Blocked> {
         match edition {
             Some(edition) => {
-                let bytes = edition
-                    .response
-                    .body_bytes()
+                let message = Message::from_stored(&edition.response)
                     .map_err(|_| Blocked::DecodeFailed("base64".to_string()))?;
-                let message =
-                    Message::from_response(&edition.response.headers, &Bytes::from(bytes));
                 let body_view = message.view();
                 Self::start(
                     &view.exchange,
@@ -249,7 +187,7 @@ impl ResponseDraft {
             return Err(blocked);
         }
         let editable = message.editable_headers();
-        let (body_edit, body) = body_edit_of(body_view);
+        let (body_edit, body) = body_edit_of(message, body_view);
         let initial = Initial {
             status: status.to_string(),
             headers: format_headers(&editable.kept),
@@ -326,20 +264,18 @@ impl ResponseDraft {
         // `Content-Length` and the like are set again whenever it is served.
         let headers = headers::filter_response_headers(parsed);
         let changed = self.body_edit == BodyEdit::Editable && self.body != self.initial.body;
-        let (headers, bytes) = if changed {
-            // The text is not compressed, so it must not say it is.
-            (
-                headers::without_encoding(headers),
-                self.body.clone().into_bytes(),
-            )
-        } else {
-            (headers, self.original_body.to_vec())
-        };
-        self.exchange
-            .to_stored(ResponseData::from_parts(status, headers, &bytes))
-            .ok_or_else(|| {
-                "Esta respuesta no tiene una petición a la que asociar una edición".to_string()
-            })
+        let response = edited_response(
+            status,
+            headers,
+            &parse_header_lines(&self.initial.headers)?,
+            &self.body_edit,
+            &self.body,
+            changed,
+            &self.original_body,
+        )?;
+        self.exchange.to_stored(response).ok_or_else(|| {
+            "Esta respuesta no tiene una petición a la que asociar una edición".to_string()
+        })
     }
 }
 
@@ -386,7 +322,7 @@ impl RequestDraft {
         }
         let exchange = &view.exchange;
         let editable = exchange.request.editable_headers();
-        let (body_edit, body) = body_edit_of(&view.request_body);
+        let (body_edit, body) = body_edit_of(&exchange.request, &view.request_body);
         let initial = RequestInitial {
             method: exchange.method.clone(),
             url: exchange.url.clone(),

@@ -219,10 +219,10 @@ fn an_incomplete_body_blocks_the_edition_and_says_why() {
 
 #[test]
 fn a_compression_that_could_not_be_read_blocks_the_edition() {
-    let zstd = view(&[("content-encoding", "zstd")], b"\x28\xb5\x2f\xfd");
+    let unknown = view(&[("content-encoding", "compress")], b"\x1f\x9d\x90");
     assert_eq!(
-        response_blocked(&zstd),
-        Some(Blocked::UnsupportedEncoding("zstd".into()))
+        response_blocked(&unknown),
+        Some(Blocked::UnsupportedEncoding("compress".into()))
     );
     let broken = view(&[("content-encoding", "gzip")], b"this is not gzip");
     assert_eq!(
@@ -241,7 +241,7 @@ fn a_compression_that_could_not_be_read_blocks_the_edition() {
     );
 
     for blocked in [
-        Blocked::UnsupportedEncoding("zstd".into()),
+        Blocked::UnsupportedEncoding("compress".into()),
         Blocked::DecodeFailed("gzip".into()),
         Blocked::DecodedTooLarge("gzip".into()),
     ] {
@@ -255,9 +255,9 @@ fn a_compression_that_could_not_be_read_blocks_the_edition() {
             "{text}"
         );
     }
-    assert!(Blocked::UnsupportedEncoding("zstd".into())
+    assert!(Blocked::UnsupportedEncoding("compress".into())
         .describe()
-        .contains("«zstd»"));
+        .contains("«compress»"));
 }
 
 #[test]
@@ -558,4 +558,39 @@ fn an_entry_without_an_answer_has_nothing_to_edit() {
         ResponseDraft::from_exchange(&view, None).err(),
         Some(Blocked::NoResponse)
     );
+}
+
+#[test]
+fn a_json_that_only_passes_the_limit_when_indented_is_edited_compact() {
+    let compact = format!("[{}1]", "1,".repeat(200_000));
+    let view = view(&[("content-type", "application/json")], compact.as_bytes());
+    let draft = draft(&view);
+    assert_eq!(draft.body_edit, BodyEdit::Editable);
+    assert_eq!(draft.body, compact);
+    assert!(!draft.is_dirty());
+}
+
+#[test]
+fn the_encoding_of_an_untouched_body_cannot_change() {
+    let compressed = view(
+        &[("content-type", "text/plain"), ("content-encoding", "gzip")],
+        &gzip("hello"),
+    );
+    let mut edited = draft(&compressed);
+    for typed in ["content-type: text/plain", "content-encoding: br"] {
+        edited.headers = typed.into();
+        let error = edited.build().unwrap_err();
+        assert!(
+            error.ends_with("déjala como estaba o modifica el cuerpo."),
+            "{error}"
+        );
+        assert_eq!(edited.headers, typed);
+    }
+    edited.headers = "content-encoding: GZIP".into();
+    assert!(edited.build().is_ok());
+
+    edited.body = "bye".into();
+    edited.headers = "content-encoding: br".into();
+    let stored = edited.build().unwrap();
+    assert_eq!(header(&stored, "content-encoding"), None);
 }

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 
 use crate::inspector::Exchange;
+use crate::location::Plan;
 use crate::mode::Mode;
 use crate::resend::{ResendError, ResendRequest};
 use crate::simulation::{Simulated, Simulation, SimulationError};
@@ -151,6 +152,18 @@ pub enum Command {
     /// (the active mode decides what happens). The answer is a new traffic
     /// entry followed by [`Event::Resent`], or [`Event::ResendRejected`].
     Resend(Box<ResendRequest>),
+    /// Asks which data folder is in use.
+    GetDataDir,
+    /// Asks what choosing this data folder would do. It changes nothing.
+    InspectDataDir {
+        path: PathBuf,
+    },
+    /// Changes the data folder. `plan` is what the user confirmed: if it is no
+    /// longer what would happen, the change is refused.
+    ChangeDataDir {
+        path: PathBuf,
+        plan: Plan,
+    },
     Shutdown,
 }
 
@@ -256,6 +269,23 @@ pub enum Event {
     /// A resend was refused before sending anything: no entry was made.
     ResendRejected {
         error: ResendError,
+    },
+    DataDir {
+        path: PathBuf,
+        is_default: bool,
+        /// The chosen folder that was not available at startup.
+        unavailable: Option<PathBuf>,
+    },
+    /// Answer to [`Command::InspectDataDir`].
+    DataDirPlan {
+        path: PathBuf,
+        plan: Plan,
+    },
+    /// The data folder changed; the new contents follow.
+    DataDirChanged,
+    /// The change was not made and nothing is different.
+    DataDirRefused {
+        reason: String,
     },
     Stopped,
 }

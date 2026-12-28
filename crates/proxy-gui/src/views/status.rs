@@ -10,6 +10,7 @@ use crate::ca_trust::{self, Offer, TrustUi};
 use crate::snippet_text;
 use crate::state::{app_address, AppState, Navigation, Severity};
 use crate::theme;
+use crate::views::dialog::{self, Tone};
 
 /// Draws the status bar; returns the commands triggered (the set picked in
 /// its selector goes through the same guard as the one in the settings).
@@ -381,24 +382,29 @@ fn show_code_line(ui: &mut egui::Ui, text: &str) {
 fn show_confirmation(ctx: &egui::Context, id: egui::Id, trust: &mut TrustUi) -> Option<Command> {
     let action = trust.confirming?;
     let (mut confirmed, mut cancelled) = (false, false);
-    let modal = egui::Modal::new(id).show(ctx, |ui| {
-        ui.set_width(360.0);
-        ui.heading(ca_trust::confirm_title(action));
-        ui.add_space(6.0);
-        for paragraph in ca_trust::confirm_paragraphs(action) {
-            ui.label(paragraph);
-            ui.add_space(4.0);
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
+    let tone = match action {
+        TrustAction::Install => Tone::Question,
+        TrustAction::Remove => Tone::Danger,
+    };
+    let modal = dialog::show(
+        ctx,
+        id,
+        tone,
+        ca_trust::confirm_title(action),
+        |ui| {
+            for paragraph in ca_trust::confirm_paragraphs(action) {
+                ui.label(paragraph);
+            }
+        },
+        |ui| {
             let pressed = match action {
                 TrustAction::Install => theme::primary_button(ui, "Instalar", true),
-                TrustAction::Remove => theme::danger_button(ui, "Quitar"),
+                TrustAction::Remove => theme::confirm_danger_button(ui, "Quitar"),
             };
             confirmed = pressed.clicked();
             cancelled = ui.button("Cancelar").clicked();
-        });
-    });
+        },
+    );
     if confirmed {
         return trust.confirm();
     }

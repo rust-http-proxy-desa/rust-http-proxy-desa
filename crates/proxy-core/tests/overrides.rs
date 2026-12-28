@@ -251,3 +251,81 @@ async fn an_override_can_exist_without_a_recorded_response() {
     assert_eq!(list.len(), 1);
     assert!(list[0].has_override);
 }
+
+/// A compressed recording edited as text: the client gets the new body and no
+/// compression it could not undo.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_compressed_response_is_served_uncompressed() {
+    let upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Record);
+    let url = upstream.url("/gzip");
+    let target = proxy.client();
+    let original = target.get(&url).send().await.unwrap();
+    let original = original.bytes().await.unwrap();
+    proxy.handle.send(Command::ListResponses).unwrap();
+    let Event::ResponsesListed(list) =
+        proxy.wait_for(|e| matches!(e, Event::ResponsesListed(l) if !l.is_empty()))
+    else {
+        unreachable!()
+    };
+    let recorded = detail(&proxy, &list[0].key).0.expect("recorded");
+
+    let mut edit = recorded.clone();
+    let headers = proxy_core::headers::without_encoding(edit.response.headers.clone());
+    edit.response = proxy_core::store::ResponseData::from_parts(200, headers, b"EDITED");
+    save(&proxy, &edit);
+    proxy.set_mode(Mode::ReplayOnly);
+    let response = target.get(&url).send().await.unwrap();
+    assert!(response.headers().get("content-encoding").is_none());
+    assert_eq!(response.headers()["content-length"], "6");
+    assert_eq!(response.text().await.unwrap(), "EDITED");
+
+    proxy
+        .handle
+        .send(Command::DiscardOverride(recorded.key.clone()))
+        .unwrap();
+    proxy.wait_for(|e| matches!(e, Event::ResponsesListed(l) if l.iter().all(|r| !r.has_override)));
+    let response = target.get(&url).send().await.unwrap();
+    assert_eq!(response.headers()["content-encoding"], "gzip");
+    assert_eq!(response.bytes().await.unwrap(), original);
+}
+
+/// Only the status changes: the compressed bytes are served as they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_status_keeps_the_compressed_body_readable() {
+    use std::io::Read;
+
+    let upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Record);
+    let client = proxy.client();
+    let url = upstream.url("/gzip");
+    let original = client
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    proxy.handle.send(Command::ListResponses).unwrap();
+    let Event::ResponsesListed(list) =
+        proxy.wait_for(|e| matches!(e, Event::ResponsesListed(l) if !l.is_empty()))
+    else {
+        unreachable!()
+    };
+    let mut edit = detail(&proxy, &list[0].key).0.expect("recorded");
+    edit.response.status = 500;
+    save(&proxy, &edit);
+
+    proxy.set_mode(Mode::ReplayOnly);
+    let response = client.get(&url).send().await.unwrap();
+    assert_eq!(response.status(), 500);
+    assert_eq!(response.headers()["content-encoding"], "gzip");
+    let body = response.bytes().await.unwrap();
+    assert_eq!(body, original);
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(&body[..])
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, common::COMPRESSED_JSON);
+}

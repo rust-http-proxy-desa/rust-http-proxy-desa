@@ -26,6 +26,9 @@ pub const COMPRESSED_JSON: &str = r#"{"b":[2,3],"a":{"x":"1,2"}}"#;
 pub const COMPRESSED_JSON_BROTLI_HEX: &str =
     "0b0d807b2262223a5b322c335d2c2261223a7b2278223a22312c32227d7d03";
 
+/// `{"b":[2,3]}` as a zstd frame.
+pub const ZSTD_JSON_HEX: &str = "28b52ffd04385900007b2262223a5b322c335d7d665c255d";
+
 /// A server standing in for the real internet.
 pub struct FakeUpstream {
     pub addr: SocketAddr,
@@ -124,9 +127,12 @@ async fn respond(
         "/zstd" => builder
             .header("content-type", "application/json")
             .header("content-encoding", "zstd")
-            .body(Full::new(Bytes::from_static(&[
-                0x28, 0xb5, 0x2f, 0xfd, 0x00,
-            ]))),
+            .body(Full::new(Bytes::from(hex::decode(ZSTD_JSON_HEX).unwrap()))),
+        // A compression the proxy cannot read.
+        "/compress" => builder
+            .header("content-type", "application/json")
+            .header("content-encoding", "compress")
+            .body(Full::new(Bytes::from_static(&[0x1f, 0x9d, 0x90]))),
         "/big" => {
             let n: usize = query
                 .strip_prefix("n=")
