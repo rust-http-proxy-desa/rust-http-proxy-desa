@@ -20,6 +20,7 @@ fn entry(id: u64, method: &str, url: &str) -> TrafficEntry {
         url_warning: false,
         at: "2026-12-22T10:00:00Z".into(),
         save: SaveOutcome::NotRecording,
+        simulated: None,
     }
 }
 

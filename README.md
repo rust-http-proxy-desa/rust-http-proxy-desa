@@ -79,6 +79,14 @@ nombre y elige otro de la lista, sin ir a *Configuración*. Si tienes cambios si
 aplicación pregunta antes, igual que al cambiar de conjunto desde *Configuración*. A la derecha
 de esa barra está la **versión** de la aplicación.
 
+### Vaciar la caché
+
+En el panel *Respuestas guardadas*, **Vaciar caché…** elimina de una vez todas las respuestas
+del conjunto activo, las grabadas y tus ediciones, aunque el filtro oculte algunas. Antes pide
+confirmación y dice cuántas son y cuántas tienen edición. **No se puede deshacer.** Se
+conservan los conjuntos, sus destinos, el modo, el certificado y el tráfico; las respuestas de
+otros conjuntos no se tocan. En *Grabar*, la siguiente petición vuelve al servidor.
+
 La pestaña **Configuración** (destinos, conjuntos y certificado HTTPS) usa todo el ancho de la
 ventana y se reparte en columnas según su tamaño: una en una ventana estrecha (menos de 900 px),
 dos en una normal (los destinos a la izquierda; conjuntos y certificado a la derecha) y tres en
@@ -162,6 +170,38 @@ las peticiones en modo proxy clásico siguen verificando el certificado.
 - No hay soporte de WebSocket.
 - Las cabeceras `Origin` y `Referer` de tu app se reenvían tal cual al servidor real.
 - La cabecera `Location` de una redirección no se reescribe: apunta al servidor real.
+
+## Simular la red
+
+Para probar indicadores de carga, mensajes de error y reintentos, cada destino tiene en su fila
+de *Configuración → Destinos* una **latencia** y un **fallo**:
+
+- **Latencia (ms)**, de 0 a 60000: se añade a todo lo que responde ese destino, también a lo
+  servido desde la caché. Se aplica con Intro o al salir del campo.
+- **Fallo**: *Ninguno*, *Error 500*, *Timeout* (espera de 1 a 300 s, 30 por defecto) o *Sin red*.
+
+Qué recibe tu app con cada fallo, según el modo:
+
+| Modo | Error 500 | Timeout | Sin red |
+|------|-----------|---------|---------|
+| Grabar, Solo caché, Pasar | `500` | espera y corte | corte |
+| Caché si falla la red, con guardada | `500` | espera y la guardada | la guardada |
+| Caché si falla la red, sin guardada | `500` | espera y corte | corte |
+
+El `500` lleva `X-Proxy-Cache: SIMULATED`. En un **corte** la conexión se cierra sin enviar nada,
+como en un fallo de red. Con un fallo activo la petición no llega al servidor y la caché no
+cambia. Con *Timeout* la latencia no se suma.
+
+Mientras haya algo activo, una franja bajo la barra superior lo avisa y **Apagar todas** quita las
+simulaciones de todos los conjuntos. En el tráfico, cada petición afectada dice qué se le aplicó,
+también si tu app se cansó de esperar.
+
+- Las simulaciones **no se guardan**: al cerrar la aplicación desaparecen.
+- No afectan al modo proxy clásico ni a las comprobaciones previas (CORS); solo a las peticiones
+  que pasan por un destino, y a sus reenvíos.
+- Cada petición usa el conjunto activo **cuando llega**: si cambias de conjunto mientras espera,
+  se busca y se guarda en el de antes. Si lo borras o lo renombras, la app recibe la respuesta,
+  pero no se guarda.
 
 ## Inspeccionar el tráfico
 

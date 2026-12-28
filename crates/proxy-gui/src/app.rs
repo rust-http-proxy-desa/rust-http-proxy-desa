@@ -11,7 +11,9 @@ use crate::exchange_edit::{finish_resend, Drafts};
 use crate::state::{describe_start_error, AppState, Inspected, Screen};
 use crate::theme;
 use crate::views::settings::SettingsPanels;
-use crate::views::{exchange, left_column, mode_bar, responses, settings, status};
+use crate::views::{
+    clear_cache, exchange, left_column, mode_bar, responses, settings, simulation, status,
+};
 
 /// Default port when `PROXY_PORT` is not set.
 const DEFAULT_PORT: u16 = 8080;
@@ -222,6 +224,14 @@ impl eframe::App for ProxyApp {
             .show(ui, |ui| {
                 commands.extend(mode_bar::show(ui, &mut self.state));
             });
+        // Under the mode bar on every screen, and only while something is on.
+        if !self.state.simulations.is_empty() {
+            egui::Panel::top("simulation_bar")
+                .frame(bar_frame(ui, 4))
+                .show(ui, |ui| {
+                    commands.extend(simulation::show(ui, &mut self.state));
+                });
+        }
         egui::Panel::bottom("status_bar")
             .frame(bar_frame(ui, 6))
             .show(ui, |ui| {
@@ -239,6 +249,7 @@ impl eframe::App for ProxyApp {
             Screen::Settings => self.show_settings(ui, &mut commands),
         }
         commands.extend(self.show_unsaved_warning(ui));
+        commands.extend(clear_cache::show(ui, &mut self.state));
         self.send(commands);
     }
 

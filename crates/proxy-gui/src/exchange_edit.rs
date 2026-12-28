@@ -73,6 +73,8 @@ pub enum Blocked {
     DecodeFailed(String),
     /// The decompressed body is too big to be kept whole (the encoding).
     DecodedTooLarge(String),
+    /// The app got no answer, so there is nothing to start an edit from.
+    NoResponse,
 }
 
 impl Blocked {
@@ -80,6 +82,9 @@ impl Blocked {
     pub fn describe(&self) -> String {
         match self {
             Blocked::NoKey => "Esta respuesta la dio el proxy sin procesar la petición (por ejemplo, no había destino); no hay una petición a la que asociar una edición.".to_string(),
+            Blocked::NoResponse => {
+                "La app no recibió ninguna respuesta, así que no hay nada que editar.".to_string()
+            }
             Blocked::CutAtCapture { kept, total } => format!(
                 "El cuerpo está incompleto (solo se conservan {} de {}); editarlo guardaría datos incompletos.",
                 size_text(*kept),
@@ -126,6 +131,9 @@ fn body_blocked(message: &Message, view: &BodyView) -> Option<Blocked> {
 pub fn response_blocked(view: &ExchangeView) -> Option<Blocked> {
     if view.exchange.key.is_none() {
         return Some(Blocked::NoKey);
+    }
+    if view.exchange.status.is_none() {
+        return Some(Blocked::NoResponse);
     }
     body_blocked(&view.exchange.response, &view.response_body)
 }
@@ -216,11 +224,14 @@ impl ResponseDraft {
                 if view.exchange.key.is_none() {
                     return Err(Blocked::NoKey);
                 }
+                let Some(status) = view.exchange.status else {
+                    return Err(Blocked::NoResponse);
+                };
                 Self::start(
                     &view.exchange,
                     &view.exchange.response,
                     &view.response_body,
-                    view.exchange.status,
+                    status,
                     Origin::Exchange,
                 )
             }

@@ -14,13 +14,15 @@ fn exchange(id: u64, response_body: &'static str) -> Exchange {
         source: Source::Network,
         key: None,
         at: "2026-12-21T10:00:00Z".into(),
-        status: 200,
+        status: Some(200),
         request: Message::default(),
         response: Message::from_response(&[], &Bytes::from_static(response_body.as_bytes())),
         request_sha256: String::new(),
         verify_tls: true,
         via_target: false,
         save: SaveOutcome::NotRecording,
+        simulated: None,
+        target: None,
     }
 }
 

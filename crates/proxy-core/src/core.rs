@@ -16,6 +16,7 @@ use crate::engine::Shared;
 use crate::error::CoreError;
 use crate::inspector::Inspector;
 use crate::server;
+use crate::simulation::Simulations;
 use crate::store::Store;
 use crate::tls::LocalCa;
 use crate::trust::{Platform, SystemRunner};
@@ -127,6 +128,7 @@ impl Core {
                 .unwrap_or_else(|| Arc::new(SystemRunner::default())),
             trust_platform: config.trust_platform.unwrap_or_else(Platform::current),
             trust_busy: AtomicBool::new(false),
+            simulations: Simulations::default(),
         });
         let (command_tx, command_rx) = tokio_mpsc::channel(COMMAND_QUEUE);
         let (ready_tx, ready_rx) = mpsc::channel();

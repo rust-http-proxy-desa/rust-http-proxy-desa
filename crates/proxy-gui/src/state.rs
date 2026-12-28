@@ -8,7 +8,8 @@ use proxy_core::api::{
 };
 use proxy_core::inspector::{BodyView, Exchange};
 use proxy_core::resend::{ResendError, ResendRequest};
-use proxy_core::store::StoredResponse;
+use proxy_core::simulation::{Simulation, SimulationError};
+use proxy_core::store::{ClearReport, StoredResponse};
 use proxy_core::targets::{Target, TargetError};
 use proxy_core::trust::Platform;
 use proxy_core::{Mode, StartError};
@@ -41,6 +42,16 @@ pub struct Detail {
     pub key: String,
     pub recorded: Option<StoredResponse>,
     pub edited: Option<StoredResponse>,
+}
+
+/// What the active set holds, the responses that cannot be read included.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StoreCount {
+    pub total: usize,
+    /// How many have an edit made by hand.
+    pub edited: usize,
+    /// How many are damaged, so they are not in the list.
+    pub unreadable: usize,
 }
 
 /// A request and its response, with the bodies already turned into text so
@@ -144,6 +155,10 @@ pub struct AppState {
     pub active_set: String,
     pub traffic: Vec<TrafficEntry>,
     pub responses: Vec<ResponseSummary>,
+    /// Counts of the active set, for the button that empties it.
+    pub stored: StoreCount,
+    /// The set whose emptying is being confirmed, if the window is open.
+    pub clear_dialog: Option<String>,
     pub selected: Option<String>,
     pub detail: Option<Detail>,
     /// The traffic entry open in the inspector; it replaces the stored
@@ -159,6 +174,8 @@ pub struct AppState {
     pub reveal: Option<String>,
     /// Targets of the active set.
     pub targets: Vec<Target>,
+    /// What is simulated for the targets of the active set, by prefix.
+    pub simulations: Vec<(String, Simulation)>,
     /// How many target lists were applied; the form uses it to know that a
     /// save went through.
     pub target_listings: u64,
@@ -250,6 +267,19 @@ pub fn describe_resend_error(error: &ResendError) -> String {
     }
 }
 
+/// Spanish, user-facing reason why a simulation was refused.
+pub fn describe_simulation_error(error: &SimulationError) -> String {
+    match error {
+        SimulationError::LatencyTooLong => "La latencia debe estar entre 0 y 60000 ms".to_string(),
+        SimulationError::TimeoutOutOfRange => {
+            "La espera debe estar entre 1 y 300 segundos".to_string()
+        }
+        SimulationError::TargetNotFound(prefix) => {
+            format!("No existe un destino con el prefijo «{prefix}»")
+        }
+    }
+}
+
 /// Whether an entry passes a list filter: the text, without the spaces around
 /// it, is part of «method address status», whatever the case.
 pub fn matches_filter(filter: &str, method: &str, url: &str, status: Option<u16>) -> bool {
@@ -283,6 +313,8 @@ impl AppState {
             active_set: String::new(),
             traffic: Vec::new(),
             responses: Vec::new(),
+            stored: StoreCount::default(),
+            clear_dialog: None,
             selected: None,
             detail: None,
             inspected: Inspected::Nothing,
@@ -292,6 +324,7 @@ impl AppState {
             responses_filter: String::new(),
             reveal: None,
             targets: Vec::new(),
+            simulations: Vec::new(),
             target_listings: 0,
             target_rejections: 0,
             inspected_detail: None,
@@ -304,6 +337,15 @@ impl AppState {
             ca_cert_path: None,
             trust: TrustUi::new(Platform::current()),
         }
+    }
+
+    /// What is simulated for the target with this prefix.
+    pub fn simulation_of(&self, prefix: &str) -> Simulation {
+        self.simulations
+            .iter()
+            .find(|(p, _)| p == prefix)
+            .map(|(_, simulation)| *simulation)
+            .unwrap_or_default()
     }
 
     /// Targets of the active set that skip the certificate check, so the
@@ -449,6 +491,69 @@ impl AppState {
         }
     }
 
+    /// Opens the confirmation to empty the active set. It sends nothing.
+    pub fn open_clear_dialog(&mut self) {
+        self.clear_dialog = Some(self.active_set.clone());
+    }
+
+    /// Whether emptying now would lose changes: only the editor of a stored
+    /// response closes with it; a traffic entry and its drafts stay.
+    pub fn clear_would_lose_edits(&self) -> bool {
+        self.dirty && self.selected.is_some() && matches!(self.inspected, Inspected::Nothing)
+    }
+
+    /// Closes the confirmation without doing anything.
+    pub fn cancel_clear(&mut self) {
+        self.clear_dialog = None;
+    }
+
+    /// The user confirmed: empties the set the window named.
+    pub fn confirm_clear(&mut self) -> Option<Command> {
+        self.clear_dialog
+            .take()
+            .map(|set| Command::ClearResponses { set })
+    }
+
+    /// Tells how the emptying ended and forgets what no longer exists.
+    fn apply_cleared(&mut self, set: &str, report: ClearReport) -> Vec<Command> {
+        if report.remaining == 0 {
+            self.push_message(
+                Severity::Info,
+                format!(
+                    "Se {} del conjunto «{set}»",
+                    match report.removed {
+                        1 => "eliminó 1 respuesta".to_string(),
+                        n => format!("eliminaron {n} respuestas"),
+                    }
+                ),
+            );
+        } else {
+            self.push_message(
+                Severity::Error,
+                format!(
+                    "Se eliminaron {}; quedaron {}: {}",
+                    report.removed,
+                    report.remaining,
+                    report.reason.unwrap_or_default()
+                ),
+            );
+        }
+        if set != self.active_set {
+            return Vec::new();
+        }
+        if report.remaining == 0 {
+            self.clear_selection();
+            self.inspected_detail = None;
+            return Vec::new();
+        }
+        // The open response may have lost only one of its two files.
+        let open = self
+            .selected
+            .clone()
+            .or_else(|| self.inspected_key().map(str::to_string));
+        open.map(Command::GetResponse).into_iter().collect()
+    }
+
     /// Clears the selection.
     pub fn clear_selection(&mut self) {
         self.selected = None;
@@ -523,8 +628,11 @@ impl AppState {
                 if changed {
                     self.clear_selection();
                     self.inspected_detail = None;
+                    self.stored = StoreCount::default();
+                    self.clear_dialog = None;
                     // The targets belong to the set: show none until the new ones arrive.
                     self.targets.clear();
+                    self.simulations.clear();
                     follow_up.push(Command::ListTargets);
                 }
                 follow_up
@@ -538,6 +646,22 @@ impl AppState {
                 }
                 Vec::new()
             }
+            Event::StoreCounted {
+                set,
+                total,
+                edited,
+                unreadable,
+            } => {
+                if set == self.active_set {
+                    self.stored = StoreCount {
+                        total,
+                        edited,
+                        unreadable,
+                    };
+                }
+                Vec::new()
+            }
+            Event::ResponsesCleared { set, report } => self.apply_cleared(&set, report),
             Event::ResponseDetail {
                 key,
                 recorded,
@@ -614,6 +738,22 @@ impl AppState {
                 );
                 Vec::new()
             }
+            Event::SimulationsListed { set, simulations } => {
+                if set == self.active_set {
+                    self.simulations = simulations;
+                }
+                Vec::new()
+            }
+            Event::SimulationRejected { prefix, error } => {
+                self.push_message(
+                    Severity::Error,
+                    format!(
+                        "Simulación de «{prefix}» rechazada: {}",
+                        describe_simulation_error(&error)
+                    ),
+                );
+                Vec::new()
+            }
             Event::Warning { kind, message } => {
                 self.apply_warning(kind, &message);
                 Vec::new()
@@ -665,7 +805,12 @@ impl AppState {
     }
 
     fn apply_traffic(&mut self, entry: TrafficEntry) -> Vec<Command> {
-        if entry.source == Source::Error {
+        // A fault the user asked for is not news, and an app that retries
+        // would fill the messages with it.
+        let asked_for = entry
+            .simulated
+            .is_some_and(|s| s.cancelled || s.simulation.fault.is_some());
+        if entry.source == Source::Error && !asked_for {
             let text = match entry.status {
                 Some(504) => format!("Sin respuesta en caché para {}", entry.url),
                 Some(502) => format!("Fallo de red al pedir {}", entry.url),

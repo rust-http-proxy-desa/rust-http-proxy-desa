@@ -1,7 +1,7 @@
 mod common;
 
-use common::{spawn_upstream, TestProxy};
-use proxy_core::api::{Command, Event, WarningKind};
+use common::{next_entry, spawn_upstream, targets_json, TestProxy};
+use proxy_core::api::{Command, Event, NotStoredReason, SaveOutcome, WarningKind};
 use proxy_core::Mode;
 
 fn list(proxy: &TestProxy) -> (Vec<String>, String) {
@@ -157,4 +157,89 @@ async fn the_active_set_survives_a_restart() {
         }
     }
     second.shutdown();
+}
+
+/// How many recordings a set holds on disk.
+fn stored_in(proxy: &TestProxy, set: &str) -> usize {
+    std::fs::read_dir(proxy.data_dir().join("sets").join(set).join("responses"))
+        .map_or(0, |read| read.count())
+}
+
+/// Sends `GET url` and, while the server still thinks, runs `command`.
+async fn slow_request_with(
+    proxy: &TestProxy,
+    client: reqwest::Client,
+    url: String,
+    command: Command,
+) -> String {
+    let pending = tokio::spawn(async move { client.get(url).send().await.unwrap() });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    proxy.handle.send(command).unwrap();
+    proxy.wait_for(|e| matches!(e, Event::SetsListed { .. }));
+    pending.await.unwrap().text().await.unwrap()
+}
+
+fn with_other_set(mode: Mode) -> TestProxy {
+    let proxy = TestProxy::start(mode);
+    sets_after(&proxy, Command::CreateSet("other".into()));
+    proxy
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_is_stored_in_the_set_active_when_it_arrived() {
+    let upstream = spawn_upstream().await;
+    let select = || Command::SelectSet("other".into());
+
+    // Classic proxy.
+    let proxy = with_other_set(Mode::Record);
+    let body = slow_request_with(&proxy, proxy.client(), upstream.url("/slow"), select()).await;
+    assert_eq!(body, "slow");
+    assert_eq!(next_entry(&proxy).save, SaveOutcome::Stored);
+    assert_eq!(
+        (stored_in(&proxy, "default"), stored_in(&proxy, "other")),
+        (1, 0)
+    );
+
+    // Through a target of that set.
+    let proxy = with_other_set(Mode::Record);
+    proxy.write_targets("default", &targets_json(&[("/", &upstream.url(""))]));
+    let url = format!("{}/slow", proxy.base_url());
+    let body = slow_request_with(&proxy, proxy.plain_client(), url, select()).await;
+    assert_eq!(body, "slow");
+    assert_eq!(next_entry(&proxy).save, SaveOutcome::Stored);
+    assert_eq!(
+        (stored_in(&proxy, "default"), stored_in(&proxy, "other")),
+        (1, 0)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_that_goes_away_meanwhile_gets_nothing_and_neither_does_another() {
+    let upstream = spawn_upstream().await;
+    let gone = [
+        Command::DeleteSet("default".into()),
+        Command::RenameSet {
+            from: "default".into(),
+            to: "renamed".into(),
+        },
+    ];
+    for command in gone {
+        let proxy = with_other_set(Mode::Record);
+        let body = slow_request_with(&proxy, proxy.client(), upstream.url("/slow"), command).await;
+        assert_eq!(body, "slow");
+        proxy.wait_for(|e| {
+            matches!(
+                e,
+                Event::Warning {
+                    kind: WarningKind::CommandFailed,
+                    ..
+                }
+            )
+        });
+        assert_eq!(
+            next_entry(&proxy).save,
+            SaveOutcome::NotStored(NotStoredReason::WriteFailed)
+        );
+        assert!(proxy.stored_files().is_empty());
+    }
 }

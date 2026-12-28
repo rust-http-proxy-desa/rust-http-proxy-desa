@@ -17,6 +17,7 @@ pub mod mode;
 pub mod resend;
 pub mod secrets;
 pub mod server;
+pub mod simulation;
 pub mod snippets;
 pub mod store;
 pub mod targets;

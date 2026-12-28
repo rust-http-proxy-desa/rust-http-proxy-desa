@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::RwLock;
+use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::header::HeaderMap;
@@ -18,6 +19,7 @@ use crate::inspector::{Exchange, Inspector, Message};
 use crate::key::{sha256_hex, RequestKey};
 use crate::mode::Mode;
 use crate::secrets;
+use crate::simulation::{Fault, Simulated, Simulation, Simulations, TargetRef};
 use crate::store::{Kind, RequestInfo, ResponseData, Store, StoredResponse, SCHEMA_VERSION};
 use crate::tls::LocalCa;
 use crate::trust::{Platform, Runner};
@@ -40,6 +42,11 @@ pub struct ProxyRequest {
     /// Whether the request was completed with a target, so errors can point
     /// the user to the target's options.
     pub via_target: bool,
+    /// The set that was active when the request arrived. It is looked up and
+    /// stored there, whatever is selected while the request is in flight.
+    pub set: String,
+    /// The target that completed the request, if one did.
+    pub target: Option<TargetRef>,
 }
 
 /// The response the proxy gives back.
@@ -48,6 +55,13 @@ pub struct ProxyResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Bytes,
+}
+
+/// What the proxy does with a request.
+pub(crate) enum Reply {
+    Respond(ProxyResponse),
+    /// Close the connection without a byte (simulated fault).
+    Drop,
 }
 
 /// State shared by every connection.
@@ -68,6 +82,8 @@ pub(crate) struct Shared {
     pub trust_platform: Platform,
     /// Whether an install or a removal is running: only one at a time.
     pub trust_busy: AtomicBool,
+    /// Simulated network problems, in memory only.
+    pub simulations: Simulations,
 }
 
 impl Shared {
@@ -126,7 +142,7 @@ fn inspect(
     shared: &Shared,
     entry: &TrafficEntry,
     request: Message,
-    response: &ProxyResponse,
+    response: Option<&ProxyResponse>,
     origin: Origin,
 ) {
     shared.inspector.record(Exchange {
@@ -137,13 +153,17 @@ fn inspect(
         source: entry.source,
         key: entry.key.clone(),
         at: entry.at.clone(),
-        status: response.status,
+        status: response.map(|response| response.status),
         request,
-        response: Message::from_response(&response.headers, &response.body),
+        response: response.map_or_else(Message::default, |response| {
+            Message::from_response(&response.headers, &response.body)
+        }),
         request_sha256: origin.body_sha256,
         verify_tls: origin.verify_tls,
         via_target: origin.via_target,
         save: entry.save,
+        simulated: entry.simulated,
+        target: origin.target,
     });
 }
 
@@ -152,6 +172,7 @@ struct Origin {
     body_sha256: String,
     verify_tls: bool,
     via_target: bool,
+    target: Option<TargetRef>,
 }
 
 /// Emits the traffic entry of a request the proxy answered by itself, without
@@ -174,6 +195,7 @@ pub(crate) fn emit_local_error(
         url_warning: false,
         at: now(),
         save: SaveOutcome::NotRecording,
+        simulated: None,
     };
     // The body was not read, and only relative requests get here, so a target
     // was looked for.
@@ -181,11 +203,12 @@ pub(crate) fn emit_local_error(
         shared,
         &entry,
         Message::from_request(headers, &Bytes::new()),
-        response,
+        Some(response),
         Origin {
             body_sha256: sha256_hex(b""),
             verify_tls: true,
             via_target: true,
+            target: None,
         },
     );
     shared.emitter.emit(Event::Traffic(entry));
@@ -214,46 +237,189 @@ fn from_stored(stored: &StoredResponse, tag: &str) -> Result<ProxyResponse, Core
 }
 
 /// Handles one request and emits its traffic entry.
-pub(crate) async fn handle(shared: &Shared, request: ProxyRequest) -> ProxyResponse {
+pub(crate) async fn handle(shared: &Shared, request: ProxyRequest) -> Reply {
     handle_traced(shared, request).await.0
 }
 
 /// Like [`handle`], and also says the number of the traffic entry it emitted.
-pub(crate) async fn handle_traced(shared: &Shared, request: ProxyRequest) -> (ProxyResponse, u64) {
+pub(crate) async fn handle_traced(shared: &Shared, request: ProxyRequest) -> (Reply, u64) {
     let mode = shared.mode();
+    // Copied once: later changes do not touch a request already here.
+    let simulation = request
+        .target
+        .as_ref()
+        .and_then(|target| shared.simulations.get(target));
     // The body is hashed once: the key, the stored response and the inspector
     // all use the same hash.
     let body_sha256 = sha256_hex(&request.body);
     let key = RequestKey::from_body_hash(request.method.as_str(), &request.url, &body_sha256);
-    let url_warning = secrets::url_looks_secret(&request.url);
-    let (response, source, save) =
-        resolve(shared, mode, &request, &key, &body_sha256, url_warning).await;
+    let meta = Meta {
+        mode,
+        url_warning: secrets::url_looks_secret(&request.url),
+        key: key.to_string(),
+        body_sha256,
+    };
+    let mut pending = simulation.map(|simulation| Pending {
+        shared,
+        request: &request,
+        meta: &meta,
+        simulation,
+        finished: false,
+    });
+    let fault = simulation.and_then(|simulation| simulation.fault);
+    if let Some(simulation) = simulation {
+        // A timeout only counts its own wait.
+        if simulation.latency_ms > 0 && !matches!(fault, Some(Fault::Timeout { .. })) {
+            tokio::time::sleep(Duration::from_millis(u64::from(simulation.latency_ms))).await;
+        }
+    }
+    let (reply, source, save) = match fault {
+        None => {
+            let (response, source, save) = resolve(
+                shared,
+                mode,
+                &request,
+                &key,
+                &meta.body_sha256,
+                meta.url_warning,
+            )
+            .await;
+            (Reply::Respond(response), source, save)
+        }
+        // Nothing below this reaches the server or writes to the cache.
+        Some(fault) => not_recording(simulate_fault(shared, mode, &request.set, &key, fault).await),
+    };
+    if let Some(pending) = pending.as_mut() {
+        pending.finished = true;
+    }
+    let simulated = simulation.map(|simulation| Simulated {
+        simulation,
+        cancelled: false,
+    });
+    let id = publish(
+        shared,
+        &request,
+        &meta,
+        Outcome {
+            response: match &reply {
+                Reply::Respond(response) => Some(response),
+                Reply::Drop => None,
+            },
+            source,
+            save,
+            simulated,
+        },
+    );
+    (reply, id)
+}
+
+/// What the app gets when its target simulates a fault.
+async fn simulate_fault(
+    shared: &Shared,
+    mode: Mode,
+    set: &str,
+    key: &RequestKey,
+    fault: Fault,
+) -> (Reply, Source) {
+    match fault {
+        Fault::ServerError => {
+            let response = message_response(500, "SIMULATED", "proxy: simulated server error");
+            return (Reply::Respond(response), Source::Error);
+        }
+        Fault::Timeout { wait_secs } => {
+            tokio::time::sleep(Duration::from_secs(u64::from(wait_secs))).await;
+        }
+        Fault::NoNetwork => {}
+    }
+    // To the proxy this is a failed network, so the fallback mode does what it
+    // does with a real one.
+    if mode == Mode::CacheFallback {
+        if let Some((response, source)) = served_from_cache(shared, set, key) {
+            return (Reply::Respond(response), source);
+        }
+    }
+    (Reply::Drop, Source::Error)
+}
+
+/// What is known of a request before it is answered.
+struct Meta {
+    mode: Mode,
+    url_warning: bool,
+    key: String,
+    body_sha256: String,
+}
+
+/// How a request ended.
+struct Outcome<'a> {
+    /// `None` when the app got no answer.
+    response: Option<&'a ProxyResponse>,
+    source: Source,
+    save: SaveOutcome,
+    simulated: Option<Simulated>,
+}
+
+/// Keeps the exchange and emits the traffic entry of a request.
+fn publish(shared: &Shared, request: &ProxyRequest, meta: &Meta, outcome: Outcome<'_>) -> u64 {
     let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
     let entry = TrafficEntry {
         id,
         method: request.method.to_string(),
         url: request.url.clone(),
-        status: Some(response.status),
-        source,
-        mode,
-        key: Some(key.to_string()),
-        url_warning,
+        status: outcome.response.map(|response| response.status),
+        source: outcome.source,
+        mode: meta.mode,
+        key: Some(meta.key.clone()),
+        url_warning: meta.url_warning,
         at: now(),
-        save,
+        save: outcome.save,
+        simulated: outcome.simulated,
     };
     inspect(
         shared,
         &entry,
         Message::from_request(&request.headers, &request.body),
-        &response,
+        outcome.response,
         Origin {
-            body_sha256,
+            body_sha256: meta.body_sha256.clone(),
             verify_tls: request.verify_tls,
             via_target: request.via_target,
+            target: request.target.clone(),
         },
     );
     shared.emitter.emit(Event::Traffic(entry));
-    (response, id)
+    id
+}
+
+/// A simulated request that has not been answered yet. If the app gives up,
+/// the future of the request is dropped, and this still leaves a trace of it.
+struct Pending<'a> {
+    shared: &'a Shared,
+    request: &'a ProxyRequest,
+    meta: &'a Meta,
+    simulation: Simulation,
+    finished: bool,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        publish(
+            self.shared,
+            self.request,
+            self.meta,
+            Outcome {
+                response: None,
+                source: Source::Error,
+                save: SaveOutcome::NotRecording,
+                simulated: Some(Simulated {
+                    simulation: self.simulation,
+                    cancelled: true,
+                }),
+            },
+        );
+    }
 }
 
 async fn resolve(
@@ -266,16 +432,14 @@ async fn resolve(
 ) -> (ProxyResponse, Source, SaveOutcome) {
     match mode {
         Mode::Record => record(shared, request, key, body_sha256, url_warning).await,
-        Mode::ReplayOnly => not_recording(replay(shared, key)),
+        Mode::ReplayOnly => not_recording(replay(shared, &request.set, key)),
         Mode::CacheFallback => not_recording(fallback(shared, request, key).await),
         Mode::Passthrough => not_recording(forward(shared, request).await),
     }
 }
 
 /// The answer of a mode that never writes to the cache.
-fn not_recording(
-    (response, source): (ProxyResponse, Source),
-) -> (ProxyResponse, Source, SaveOutcome) {
+fn not_recording<T>((response, source): (T, Source)) -> (T, Source, SaveOutcome) {
     (response, source, SaveOutcome::NotRecording)
 }
 
@@ -349,7 +513,7 @@ async fn fallback(
 ) -> (ProxyResponse, Source) {
     match send_upstream(shared, request).await {
         Ok(response) => (from_upstream(response), Source::Network),
-        Err(error) => match served_from_cache(shared, key) {
+        Err(error) => match served_from_cache(shared, &request.set, key) {
             Some(served) => served,
             None => network_error(shared, request, &error),
         },
@@ -366,7 +530,7 @@ async fn record(
     // An edit or a recording answers without touching the network (spec 004,
     // FR-005). A file that cannot be read counts as missing, as in the other
     // modes, and the server's answer replaces it below.
-    if let Some((response, source)) = served_from_cache(shared, key) {
+    if let Some((response, source)) = served_from_cache(shared, &request.set, key) {
         return (response, source, SaveOutcome::AlreadyStored);
     }
     let upstream = match send_upstream(shared, request).await {
@@ -437,20 +601,17 @@ fn store_response(
         edited_at: None,
         url_warning,
     };
-    shared
-        .store
-        .write(&shared.store.active_set(), Kind::Recorded, &stored)
+    shared.store.write(&request.set, Kind::Recorded, &stored)
 }
 
 /// Looks the request up in the active set: an edit wins over the recording.
 /// Files are read on every request, so edits made by hand are seen at once.
-fn lookup(shared: &Shared, key: &RequestKey) -> Option<(StoredResponse, Source)> {
-    let set = shared.store.active_set();
+fn lookup(shared: &Shared, set: &str, key: &RequestKey) -> Option<(StoredResponse, Source)> {
     for (kind, source) in [
         (Kind::Edited, Source::Override),
         (Kind::Recorded, Source::Cache),
     ] {
-        match shared.store.read(&set, kind, key) {
+        match shared.store.read(set, kind, key) {
             Ok(Some(stored)) => return Some((stored, source)),
             Ok(None) => {}
             Err(e) => shared
@@ -462,8 +623,12 @@ fn lookup(shared: &Shared, key: &RequestKey) -> Option<(StoredResponse, Source)>
 }
 
 /// A stored response ready to be served, if there is one.
-fn served_from_cache(shared: &Shared, key: &RequestKey) -> Option<(ProxyResponse, Source)> {
-    let (stored, source) = lookup(shared, key)?;
+fn served_from_cache(
+    shared: &Shared,
+    set: &str,
+    key: &RequestKey,
+) -> Option<(ProxyResponse, Source)> {
+    let (stored, source) = lookup(shared, set, key)?;
     let tag = if source == Source::Override {
         "OVERRIDE"
     } else {
@@ -474,8 +639,8 @@ fn served_from_cache(shared: &Shared, key: &RequestKey) -> Option<(ProxyResponse
         .map(|response| (response, source))
 }
 
-fn replay(shared: &Shared, key: &RequestKey) -> (ProxyResponse, Source) {
-    if let Some(served) = served_from_cache(shared, key) {
+fn replay(shared: &Shared, set: &str, key: &RequestKey) -> (ProxyResponse, Source) {
+    if let Some(served) = served_from_cache(shared, set, key) {
         return served;
     }
     (

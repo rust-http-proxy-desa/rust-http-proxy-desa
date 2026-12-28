@@ -73,7 +73,7 @@ async fn passthrough_traffic_can_be_inspected_and_nothing_is_stored() {
     assert_eq!(exchange.url, upstream.url("/echo?x=1"));
     assert_eq!(exchange.mode, Mode::Passthrough);
     assert_eq!(exchange.source, Source::Network);
-    assert_eq!(exchange.status, 200);
+    assert_eq!(exchange.status, Some(200));
     assert_eq!(exchange.at, entry.at);
 
     assert_eq!(header(&exchange.request.headers, "x-app"), Some("demo"));
@@ -183,7 +183,7 @@ async fn an_error_answered_by_the_proxy_can_be_inspected() {
 
     let exchange = exchange_of(&proxy, entry.id).unwrap();
     assert_eq!(exchange.source, Source::Error);
-    assert_eq!(exchange.status, 404);
+    assert_eq!(exchange.status, Some(404));
     assert_eq!(
         header(&exchange.response.headers, "x-proxy-cache"),
         Some("NO-TARGET")

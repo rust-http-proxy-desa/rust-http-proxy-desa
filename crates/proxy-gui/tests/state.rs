@@ -25,6 +25,7 @@ fn traffic(url: &str, source: Source, status: u16, mode: Mode) -> TrafficEntry {
         url_warning: false,
         at: "2026-12-18T10:00:00Z".into(),
         save: SaveOutcome::NotRecording,
+        simulated: None,
     }
 }
 
@@ -318,13 +319,15 @@ fn exchange(id: u64, key: Option<&str>) -> Exchange {
         source: Source::Network,
         key: key.map(str::to_string),
         at: "2026-12-21T10:00:00Z".into(),
-        status: 200,
+        status: Some(200),
         request: Message::default(),
         response: Message::from_response(&[], &Bytes::from_static(b"x")),
         request_sha256: "0".repeat(64),
         verify_tls: true,
         via_target: false,
         save: SaveOutcome::NotRecording,
+        simulated: None,
+        target: None,
     }
 }
 

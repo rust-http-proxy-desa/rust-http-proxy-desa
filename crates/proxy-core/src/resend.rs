@@ -165,6 +165,7 @@ pub(crate) fn proxy_request(
     request: &ResendRequest,
     verify_tls: bool,
     via_target: bool,
+    set: String,
 ) -> Result<ProxyRequest, ResendError> {
     let parts = parse(request)?;
     let (headers, body) = match &request.body {
@@ -192,6 +193,8 @@ pub(crate) fn proxy_request(
         body,
         verify_tls,
         via_target,
+        set,
+        target: None,
     })
 }
 
@@ -216,20 +219,28 @@ pub(crate) fn start(shared: &Arc<Shared>, request: ResendRequest) {
         shared.emitter.emit(Event::ResendRejected { error });
         return;
     }
+    let set = shared.store.active_set();
     // The certificate exception belongs to a server, not to the user: only
     // the entry's own server inherits it (FR-023).
-    let (verify_tls, via_target) = shared
+    let original = shared
         .inspector
         .get(request.from)
-        .filter(|entry| same_server(&entry.url, &request.url))
+        .filter(|entry| same_server(&entry.url, &request.url));
+    let (verify_tls, via_target) = original
+        .as_ref()
         .map_or((true, false), |entry| (entry.verify_tls, entry.via_target));
-    let prepared = match proxy_request(&request, verify_tls, via_target) {
+    // So is the target, which only counts while its set is the active one.
+    let target = original
+        .and_then(|entry| entry.target)
+        .filter(|target| target.set == set);
+    let mut prepared = match proxy_request(&request, verify_tls, via_target, set) {
         Ok(prepared) => prepared,
         Err(error) => {
             shared.emitter.emit(Event::ResendRejected { error });
             return;
         }
     };
+    prepared.target = target;
     let shared = Arc::clone(shared);
     let from = request.from;
     tokio::spawn(async move {

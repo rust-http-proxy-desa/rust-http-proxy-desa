@@ -34,13 +34,15 @@ fn exchange(id: u64, key: Option<&str>, headers: &[(&str, &str)], body: &[u8]) -
         source: Source::Network,
         key: key.map(str::to_string),
         at: "2026-12-21T10:00:00Z".into(),
-        status: 200,
+        status: Some(200),
         request: Message::from_response(&headers, &Bytes::copy_from_slice(body)),
         response: Message::default(),
         request_sha256: "0".repeat(64),
         verify_tls: true,
         via_target: false,
         save: SaveOutcome::NotRecording,
+        simulated: None,
+        target: None,
     }
 }
 

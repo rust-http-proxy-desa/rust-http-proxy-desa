@@ -24,6 +24,7 @@ fn entry(id: u64) -> TrafficEntry {
         url_warning: false,
         at: "2026-12-21T10:00:00Z".into(),
         save: SaveOutcome::NotRecording,
+        simulated: None,
     }
 }
 
@@ -36,7 +37,7 @@ fn exchange_of(id: u64, body: &str) -> Exchange {
         source: Source::Network,
         key: None,
         at: "2026-12-21T10:00:00Z".into(),
-        status: 200,
+        status: Some(200),
         request: Message::default(),
         response: Message::from_response(
             &[("content-type".to_string(), "application/json".to_string())],
@@ -46,6 +47,8 @@ fn exchange_of(id: u64, body: &str) -> Exchange {
         verify_tls: true,
         via_target: false,
         save: SaveOutcome::NotRecording,
+        simulated: None,
+        target: None,
     }
 }
 

@@ -11,8 +11,9 @@ use super::body;
 use super::{source_color, source_label, tone_color};
 pub use crate::body_text::size_text;
 use crate::body_text::{editor_kind, BodyKind};
-use crate::exchange_edit::{request_blocked, response_blocked, BodyEdit, Drafts};
+use crate::exchange_edit::{request_blocked, response_blocked, Blocked, BodyEdit, Drafts};
 use crate::saved_note::saved_note;
+use crate::simulation_form::describe;
 use crate::state::{AppState, ExchangeView, Inspected, Navigation};
 use crate::theme;
 
@@ -196,11 +197,10 @@ fn show_ready(ui: &mut egui::Ui, context: &mut Context<'_>) {
     let exchange = &view.exchange;
     ui.horizontal_wrapped(|ui| {
         theme::chip(ui, &exchange.method);
-        theme::badge(
-            ui,
-            &format!("HTTP {}", exchange.status),
-            theme::status_color(Some(exchange.status)),
-        );
+        let status = exchange
+            .status
+            .map_or_else(|| "Sin respuesta".to_string(), |s| format!("HTTP {s}"));
+        theme::badge(ui, &status, theme::status_color(exchange.status));
         theme::badge(
             ui,
             source_label(exchange.source),
@@ -208,6 +208,9 @@ fn show_ready(ui: &mut egui::Ui, context: &mut Context<'_>) {
         );
         if let Some(note) = saved_note(exchange.mode, exchange.source, exchange.save) {
             theme::badge(ui, note.text, tone_color(ui, note.tone)).on_hover_text(note.hover);
+        }
+        if let Some(simulated) = exchange.simulated {
+            theme::badge(ui, &describe(simulated), theme::WARNING);
         }
         if context.resent {
             theme::badge(ui, "reenviada", theme::ACCENT);
@@ -343,7 +346,9 @@ fn show_request_form(ui: &mut egui::Ui, context: &mut Context<'_>) {
 /// The «Respuesta» side: the response, or the form to edit it.
 fn show_response_side(ui: &mut egui::Ui, context: &mut Context<'_>) {
     let view = context.view;
-    let blocked = response_blocked(view);
+    // With a saved edition there is something to start from even so.
+    let blocked = response_blocked(view)
+        .filter(|why| !(*why == Blocked::NoResponse && context.edition.is_some()));
     let editing =
         context.drafts.exchange == Some(view.exchange.id) && context.drafts.response.is_some();
     let id = ui.make_persistent_id("exchange-response");

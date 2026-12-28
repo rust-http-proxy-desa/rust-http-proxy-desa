@@ -13,11 +13,22 @@ use crate::tree::group_by_destination;
 pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
     let mut commands = Vec::new();
     let mut clicked = None;
-    ui.add(
-        theme::field(&mut state.responses_filter)
-            .hint_text("Filtrar por método, dirección o estado…")
-            .desired_width(f32::INFINITY),
-    );
+    ui.horizontal(|ui| {
+        // The button keeps its place on the right; the filter takes the rest.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let empty = ui
+                .add_enabled(state.stored.total > 0, egui::Button::new("Vaciar caché…"))
+                .on_disabled_hover_text("No hay respuestas guardadas en este conjunto");
+            if empty.clicked() {
+                state.open_clear_dialog();
+            }
+            ui.add(
+                theme::field(&mut state.responses_filter)
+                    .hint_text("Filtrar por método, dirección o estado…")
+                    .desired_width(f32::INFINITY),
+            );
+        });
+    });
     ui.add_space(2.0);
     if state.selected_hidden_by_filter() {
         let mut clear = false;

@@ -9,6 +9,7 @@ use crate::engine::{self, Shared};
 use crate::error::CoreError;
 use crate::key::RequestKey;
 use crate::resend;
+use crate::simulation::{Simulation, SimulationError, TargetRef};
 use crate::store::{Kind, StoredResponse};
 use crate::targets::{Target, TargetError};
 use crate::trust::{self, Platform, Runner, TrustAction, TrustFailure, TrustOutcome, TrustState};
@@ -66,16 +67,29 @@ fn emit_responses(shared: &Shared) {
         Err(e) => return fail(shared, "list responses", &e),
     };
     let mut list = Vec::new();
+    let (total, mut edited, mut unreadable) = (keys.len(), 0, 0);
     for key in keys {
+        if shared.store.has_edit(&set, &key) {
+            edited += 1;
+        }
         match summarize(shared, &set, &key) {
             Ok(Some(summary)) => list.push(summary),
             Ok(None) => {}
-            Err(e) => shared
-                .emitter
-                .warn(WarningKind::CorruptEntry, e.to_string()),
+            Err(e) => {
+                unreadable += 1;
+                shared
+                    .emitter
+                    .warn(WarningKind::CorruptEntry, e.to_string());
+            }
         }
     }
     shared.emitter.emit(Event::ResponsesListed(list));
+    shared.emitter.emit(Event::StoreCounted {
+        set,
+        total,
+        edited,
+        unreadable,
+    });
 }
 
 fn emit_detail(shared: &Shared, key: &RequestKey) {
@@ -141,7 +155,46 @@ fn emit_targets(shared: &Shared) {
             .warn(WarningKind::CorruptTargets, e.to_string());
         Vec::new()
     });
-    shared.emitter.emit(Event::TargetsListed { set, targets });
+    let existing: Vec<String> = targets.iter().map(|t| t.prefix.clone()).collect();
+    shared.emitter.emit(Event::TargetsListed {
+        set: set.clone(),
+        targets,
+    });
+    emit_simulations(shared, set, &existing);
+}
+
+/// The simulations of the targets that exist: one whose target was removed by
+/// hand does nothing, so it is not listed.
+fn emit_simulations(shared: &Shared, set: String, existing: &[String]) {
+    let mut simulations = shared.simulations.list(&set);
+    simulations.retain(|(prefix, _)| existing.contains(prefix));
+    shared
+        .emitter
+        .emit(Event::SimulationsListed { set, simulations });
+}
+
+fn set_simulation(shared: &Shared, prefix: &str, simulation: Simulation) {
+    let set = shared.store.active_set();
+    let reject = |error| {
+        shared.emitter.emit(Event::SimulationRejected {
+            prefix: prefix.to_string(),
+            error,
+        });
+    };
+    if let Err(error) = simulation.validate() {
+        return reject(error);
+    }
+    let Some(list) = current_targets(shared, "simulate", &set) else {
+        return;
+    };
+    if !list.iter().any(|t| t.prefix == prefix) {
+        return reject(SimulationError::TargetNotFound(prefix.to_string()));
+    }
+    shared
+        .simulations
+        .set(TargetRef::new(set.clone(), prefix), simulation);
+    let existing: Vec<String> = list.into_iter().map(|t| t.prefix).collect();
+    emit_simulations(shared, set, &existing);
 }
 
 fn reject_target(shared: &Shared, prefix: &str, error: TargetError) {
@@ -151,11 +204,22 @@ fn reject_target(shared: &Shared, prefix: &str, error: TargetError) {
     });
 }
 
-/// Writes `list` to the active set and answers with the new list. A damaged
-/// file is never overwritten: the user's hand edits are not ours to discard.
-fn store_targets(shared: &Shared, what: &str, set: &str, list: &[Target], typed: &str) {
+/// Writes `list` to the active set and, if it worked, lets the simulations
+/// follow and answers with the new list. A damaged file is never overwritten:
+/// the user's hand edits are not ours to discard.
+fn store_targets(
+    shared: &Shared,
+    what: &str,
+    set: &str,
+    list: &[Target],
+    typed: &str,
+    follow: impl FnOnce(),
+) {
     match shared.store.write_targets(set, list) {
-        Ok(()) => emit_targets(shared),
+        Ok(()) => {
+            follow();
+            emit_targets(shared);
+        }
         Err(CoreError::Target(error)) => reject_target(shared, typed, error),
         Err(e) => fail(shared, what, &e),
     }
@@ -199,8 +263,18 @@ fn save_target(shared: &Shared, original_prefix: Option<String>, target: Target)
             TargetError::PrefixDuplicated(normalized.prefix),
         );
     }
+    let new = TargetRef::new(set.clone(), normalized.prefix.clone());
     next.push(normalized);
-    store_targets(shared, "save target", &set, &next, &typed);
+    store_targets(shared, "save target", &set, &next, &typed, || {
+        match original_prefix {
+            Some(original) if original != new.prefix => shared
+                .simulations
+                .move_target(&TargetRef::new(set.clone(), original), new),
+            Some(_) => {}
+            // A new target starts clean, whatever a removed one had.
+            None => shared.simulations.remove_target(&new),
+        }
+    });
 }
 
 fn delete_target(shared: &Shared, prefix: &str) {
@@ -212,7 +286,11 @@ fn delete_target(shared: &Shared, prefix: &str) {
         return reject_target(shared, prefix, TargetError::NotFound(prefix.to_string()));
     }
     let next: Vec<Target> = list.into_iter().filter(|t| t.prefix != prefix).collect();
-    store_targets(shared, "delete target", &set, &next, prefix);
+    store_targets(shared, "delete target", &set, &next, prefix, || {
+        shared
+            .simulations
+            .remove_target(&TargetRef::new(set.clone(), prefix));
+    });
 }
 
 /// Runs one command. `Shutdown` is handled by the caller.
@@ -232,11 +310,17 @@ pub(crate) fn handle_command(shared: &Arc<Shared>, command: Command) {
             Err(e) => fail(shared, "select set", &e),
         },
         Command::RenameSet { from, to } => match shared.store.rename_set(&from, &to) {
-            Ok(()) => emit_sets(shared),
+            Ok(()) => {
+                shared.simulations.rename_set(&from, &to);
+                emit_sets(shared);
+            }
             Err(e) => fail(shared, "rename set", &e),
         },
         Command::DeleteSet(name) => match shared.store.delete_set(&name) {
-            Ok(()) => emit_sets(shared),
+            Ok(()) => {
+                shared.simulations.remove_set(&name);
+                emit_sets(shared);
+            }
             Err(e) => fail(shared, "delete set", &e),
         },
         Command::ListResponses => emit_responses(shared),
@@ -263,6 +347,13 @@ pub(crate) fn handle_command(shared: &Arc<Shared>, command: Command) {
                 Err(e) => fail(shared, "delete response", &e),
             }
         }
+        Command::ClearResponses { set } => match shared.store.clear_responses(&set) {
+            Ok(report) => {
+                shared.emitter.emit(Event::ResponsesCleared { set, report });
+                emit_responses(shared);
+            }
+            Err(e) => fail(shared, "clear responses", &e),
+        },
         Command::SaveOverride { key, response } => save_override(shared, &key, *response),
         Command::DiscardOverride(key) => {
             let Some(parsed) = parse_key(shared, &key) else {
@@ -291,6 +382,17 @@ pub(crate) fn handle_command(shared: &Arc<Shared>, command: Command) {
             target,
         } => save_target(shared, original_prefix, target),
         Command::DeleteTarget(prefix) => delete_target(shared, &prefix),
+        Command::SetSimulation { prefix, simulation } => {
+            set_simulation(shared, &prefix, simulation);
+        }
+        Command::ClearSimulations => {
+            shared.simulations.clear();
+            let set = shared.store.active_set();
+            shared.emitter.emit(Event::SimulationsListed {
+                set,
+                simulations: Vec::new(),
+            });
+        }
         Command::Shutdown => {}
     }
 }

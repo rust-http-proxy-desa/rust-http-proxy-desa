@@ -10,7 +10,9 @@ use proxy_core::Mode;
 use proxy_gui::exchange_edit::Drafts;
 use proxy_gui::state::AppState;
 use proxy_gui::views::settings::{self, SettingsPanels};
-use proxy_gui::views::{exchange, left_column, responses, status, traffic};
+use proxy_gui::views::{
+    clear_cache, exchange, left_column, responses, simulation, status, traffic,
+};
 
 pub const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -28,13 +30,15 @@ pub fn exchange_of(key: Option<&str>, headers: &[(&str, &str)], body: &[u8]) -> 
         source: Source::Network,
         key: key.map(str::to_string),
         at: "2026-12-21T10:00:00Z".into(),
-        status: 200,
+        status: Some(200),
         request: Message::default(),
         response: Message::from_response(&headers, &Bytes::copy_from_slice(body)),
         request_sha256: "0".repeat(64),
         verify_tls: true,
         via_target: false,
         save: SaveOutcome::NotRecording,
+        simulated: None,
+        target: None,
     }
 }
 
@@ -151,6 +155,47 @@ impl ListScreen {
         self.last.shapes.iter().find_map(|clipped| {
             find(&clipped.shape, needle).filter(|pos| clipped.clip_rect.contains(*pos))
         })
+    }
+
+    /// The warning shown while something is simulated.
+    pub fn simulation_banner(state: AppState) -> Self {
+        Self::new(state, simulation::show, 500.0)
+    }
+
+    /// The detail of the open traffic entry.
+    pub fn exchange_detail(state: AppState) -> Self {
+        fn draw(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
+            exchange::show(ui, state, &mut Drafts::default())
+        }
+        Self::new(state, draw, 700.0)
+    }
+
+    /// The window that confirms emptying the cache.
+    pub fn clear_dialog(state: AppState) -> Self {
+        Self::new(state, clear_cache::show, 400.0)
+    }
+
+    /// Clicks at a point of the screen.
+    pub fn click_at(&mut self, pos: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(vec![egui::Event::PointerMoved(pos)]);
+        self.frame(vec![button(true)]);
+        self.frame(vec![button(false)]);
+        self.frames(10);
+    }
+
+    /// Clicks the text that is exactly `label`; returns whether it was there.
+    pub fn click_exact(&mut self, label: &str) -> bool {
+        let pos = position_exact(&self.last, label);
+        if let Some(pos) = pos {
+            self.click_at(pos);
+        }
+        pos.is_some()
     }
 
     /// The status bar, as wide as the window it lives in.

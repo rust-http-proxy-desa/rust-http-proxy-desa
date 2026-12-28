@@ -803,3 +803,33 @@ pub fn trust_proxy(platform: Platform, runner: FakeRunner) -> TestProxy {
         config.trust_platform = Some(platform);
     })
 }
+
+/// Sets the simulation of a target of the active set and waits for the list.
+pub fn simulate(
+    proxy: &TestProxy,
+    prefix: &str,
+    latency_ms: u32,
+    fault: Option<proxy_core::simulation::Fault>,
+) -> Vec<(String, proxy_core::simulation::Simulation)> {
+    proxy
+        .handle
+        .send(Command::SetSimulation {
+            prefix: prefix.into(),
+            simulation: proxy_core::simulation::Simulation { latency_ms, fault },
+        })
+        .unwrap();
+    match proxy.wait_for(|e| matches!(e, Event::SimulationsListed { .. })) {
+        Event::SimulationsListed { simulations, .. } => simulations,
+        _ => unreachable!(),
+    }
+}
+
+/// The simulations listed after the targets of the active set.
+pub fn simulations(proxy: &TestProxy) -> Vec<(String, proxy_core::simulation::Simulation)> {
+    proxy.handle.send(Command::ListTargets).unwrap();
+    proxy.wait_for(|e| matches!(e, Event::TargetsListed { .. }));
+    match proxy.wait_for(|e| matches!(e, Event::SimulationsListed { .. })) {
+        Event::SimulationsListed { simulations, .. } => simulations,
+        _ => unreachable!(),
+    }
+}

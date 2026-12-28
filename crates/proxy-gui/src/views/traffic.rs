@@ -5,6 +5,7 @@ use proxy_core::api::Command;
 
 use super::{destination_header, method_text, source_color, source_label, tone_color};
 use crate::saved_note::saved_note;
+use crate::simulation_form::describe;
 use crate::state::{AppState, Navigation};
 use crate::theme;
 use crate::tree::group_by_destination;
@@ -163,5 +164,19 @@ fn show_entry(ui: &mut egui::Ui, entry: &proxy_core::api::TrafficEntry, route: &
             ui.colored_label(theme::WARNING, "⚠")
                 .on_hover_text("La dirección tiene parámetros que parecen secretos");
         }
+        if entry.status.is_none() {
+            ui.label(egui::RichText::new("Sin respuesta").small().weak());
+        }
     });
+    // On its own line: the column is narrow and this can be long.
+    if let Some(simulated) = entry.simulated {
+        ui.horizontal(|ui| {
+            ui.add_space(indent);
+            ui.label(
+                egui::RichText::new(describe(simulated))
+                    .small()
+                    .color(theme::WARNING),
+            );
+        });
+    }
 }

@@ -16,6 +16,7 @@ pub mod json_style;
 pub mod report;
 pub mod saved_note;
 pub mod settings_layout;
+pub mod simulation_form;
 pub mod snippet_text;
 pub mod state;
 pub mod targets_form;

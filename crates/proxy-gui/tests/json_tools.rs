@@ -119,13 +119,15 @@ fn exchange(response_body: &[u8], request_body: &[u8]) -> ExchangeView {
         source: Source::Network,
         key: Some("a".repeat(64)),
         at: "2026-12-21T10:00:00Z".into(),
-        status: 200,
+        status: Some(200),
         request: Message::from_response(&headers, &Bytes::copy_from_slice(request_body)),
         response: Message::from_response(&headers, &Bytes::copy_from_slice(response_body)),
         request_sha256: "0".repeat(64),
         verify_tls: true,
         via_target: false,
         save: SaveOutcome::NotRecording,
+        simulated: None,
+        target: None,
     })
 }
 

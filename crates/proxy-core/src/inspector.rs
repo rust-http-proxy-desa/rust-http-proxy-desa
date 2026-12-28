@@ -17,6 +17,7 @@ use crate::api::{SaveOutcome, Source};
 use crate::headers;
 use crate::mode::Mode;
 use crate::secrets;
+use crate::simulation::{Simulated, TargetRef};
 use crate::store::{RequestInfo, ResponseData, StoredResponse, SCHEMA_VERSION};
 
 /// Most exchanges kept; the oldest is dropped first.
@@ -55,7 +56,8 @@ pub struct Exchange {
     /// Key of the request in the cache, when it has one.
     pub key: Option<String>,
     pub at: String,
-    pub status: u16,
+    /// `None` when the app got no answer at all.
+    pub status: Option<u16>,
     pub request: Message,
     /// The response as the proxy produced it, before the CORS headers it adds
     /// for local apps.
@@ -70,6 +72,10 @@ pub struct Exchange {
     pub via_target: bool,
     /// Copy of the `save` of its traffic entry.
     pub save: SaveOutcome,
+    /// Copy of the `simulated` of its traffic entry.
+    pub simulated: Option<Simulated>,
+    /// The target that completed the request, for a resend of it.
+    pub target: Option<TargetRef>,
 }
 
 /// The headers of a message split for editing: the ones a person can write

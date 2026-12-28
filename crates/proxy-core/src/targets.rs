@@ -145,6 +145,8 @@ pub struct Resolved {
     pub url: String,
     /// Whether the certificate of the server is verified.
     pub verify_tls: bool,
+    /// Prefix of the target chosen; it identifies it inside its set.
+    pub prefix: String,
 }
 
 /// Whether `prefix` covers `path`: it is `/`, equals the path, or the path
@@ -196,5 +198,6 @@ pub fn resolve(targets: &[Target], path_and_query: &str) -> Option<Resolved> {
     Some(Resolved {
         url,
         verify_tls: target.verify_tls,
+        prefix: target.prefix.clone(),
     })
 }

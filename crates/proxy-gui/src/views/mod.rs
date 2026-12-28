@@ -2,6 +2,7 @@
 //! and returns the commands the user triggered.
 
 pub mod body;
+pub mod clear_cache;
 pub mod editor;
 pub mod exchange;
 pub mod left_column;
@@ -9,6 +10,7 @@ pub mod mode_bar;
 pub mod responses;
 pub mod sets;
 pub mod settings;
+pub mod simulation;
 pub mod status;
 pub mod targets;
 pub mod traffic;

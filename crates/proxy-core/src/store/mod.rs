@@ -28,6 +28,17 @@ pub enum Kind {
     Edited,
 }
 
+/// What emptying a set did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClearReport {
+    /// Responses of which no file is left.
+    pub removed: usize,
+    /// Responses with a file that could not be removed.
+    pub remaining: usize,
+    /// The first error, when something remained.
+    pub reason: Option<String>,
+}
+
 /// The cache on disk. Cheap to share behind an `Arc`.
 #[derive(Debug)]
 pub struct Store {
@@ -165,6 +176,61 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Whether `set` has an edit file for `key`, readable or not.
+    pub fn has_edit(&self, set: &str, key: &RequestKey) -> bool {
+        self.entry_path(set, Kind::Edited, key)
+            .symlink_metadata()
+            .is_ok()
+    }
+
+    /// Removes every recorded response and edit of `set`, by file name, so
+    /// damaged files go too. It goes on after a file that cannot be removed.
+    /// Unlike [`Store::keys`] it fails on a folder that cannot be read, or it
+    /// would report an empty set as a success.
+    pub fn clear_responses(&self, set: &str) -> Result<ClearReport> {
+        if !self.set_exists(set) {
+            return Err(CoreError::SetNotFound(set.to_string()));
+        }
+        let mut files = Vec::new();
+        for dir in [RESPONSES_DIR, OVERRIDES_DIR] {
+            let read = match fs::read_dir(self.set_dir(set).join(dir)) {
+                Ok(read) => read,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for item in read {
+                let item = item?;
+                let name = item.file_name();
+                if let Some(key) = name
+                    .to_str()
+                    .and_then(|n| n.strip_suffix(".json"))
+                    .and_then(RequestKey::parse)
+                {
+                    files.push((key.as_str().to_string(), item.path()));
+                }
+            }
+        }
+        let mut all = std::collections::BTreeSet::new();
+        let mut left = std::collections::BTreeSet::new();
+        let mut reason = None;
+        for (key, path) in files {
+            all.insert(key.clone());
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    left.insert(key);
+                    reason.get_or_insert_with(|| e.to_string());
+                }
+            }
+        }
+        Ok(ClearReport {
+            removed: all.len() - left.len(),
+            remaining: left.len(),
+            reason,
+        })
     }
 
     /// Keys with a recorded response or an edit in `set`, sorted.

@@ -1,8 +1,11 @@
 //! Panel to add, edit and delete the targets of the active set.
 
+use std::collections::HashMap;
+
 use eframe::egui;
 use proxy_core::api::Command;
 
+use crate::simulation_form::{label, FaultChoice, SimulationForm};
 use crate::state::AppState;
 use crate::targets_form::TargetForm;
 use crate::theme;
@@ -12,6 +15,8 @@ use crate::theme;
 #[derive(Debug, Default)]
 pub struct TargetsPanel {
     pub form: TargetForm,
+    /// The simulation controls, by set and prefix.
+    simulations: HashMap<(String, String), SimulationForm>,
     /// `(listings, rejections)` seen when the save was sent.
     pending: Option<(u64, u64)>,
 }
@@ -84,6 +89,7 @@ impl TargetsPanel {
                         }
                     },
                 );
+                self.show_simulation(ui, state, &target.prefix, &mut commands);
             });
         }
         ui.add_space(8.0);
@@ -91,6 +97,66 @@ impl TargetsPanel {
         ui.add_space(4.0);
         self.show_form(ui, state, &mut commands);
         commands
+    }
+
+    /// The latency and the fault of one target.
+    fn show_simulation(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &AppState,
+        prefix: &str,
+        commands: &mut Vec<Command>,
+    ) {
+        let current = state.simulation_of(prefix);
+        let form = self
+            .simulations
+            .entry((state.active_set.clone(), prefix.to_string()))
+            .or_default();
+        form.sync(current);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Latencia (ms)");
+            let field = ui.add(
+                theme::field(&mut form.latency)
+                    .id_salt(("latency", prefix))
+                    .hint_text("0")
+                    .desired_width(70.0),
+            );
+            form.editing = field.has_focus();
+            // Enter also takes the focus away.
+            if field.lost_focus() {
+                commands.extend(form.apply_latency(prefix, current));
+            }
+            ui.label("Fallo");
+            let mut choice = FaultChoice::of(current);
+            egui::ComboBox::from_id_salt(("fault", prefix))
+                .selected_text(choice.label())
+                .show_ui(ui, |ui| {
+                    for option in FaultChoice::ALL {
+                        ui.selectable_value(&mut choice, option, option.label());
+                    }
+                });
+            commands.extend(form.apply_fault(prefix, current, choice));
+            if FaultChoice::of(current) == FaultChoice::Timeout {
+                ui.label("Espera (s)");
+                let field = ui.add(
+                    theme::field(&mut form.wait)
+                        .id_salt(("wait", prefix))
+                        .desired_width(50.0),
+                );
+                form.editing_wait = field.has_focus();
+                if field.lost_focus() {
+                    commands.extend(form.apply_wait(prefix, current));
+                }
+            } else {
+                form.editing_wait = false;
+            }
+            if let Some(text) = label(current) {
+                theme::badge(ui, &text, theme::WARNING);
+            }
+        });
+        if let Some(error) = &form.error {
+            ui.colored_label(theme::DANGER, error);
+        }
     }
 
     fn show_form(&mut self, ui: &mut egui::Ui, state: &AppState, commands: &mut Vec<Command>) {

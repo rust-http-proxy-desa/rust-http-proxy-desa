@@ -58,6 +58,7 @@ fn entry(mode: Mode, source: Source, save: SaveOutcome) -> TrafficEntry {
         url_warning: false,
         at: "2026-12-22T10:00:00Z".into(),
         save,
+        simulated: None,
     }
 }
 

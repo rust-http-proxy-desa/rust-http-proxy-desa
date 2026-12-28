@@ -36,13 +36,15 @@ fn exchange(headers: &[(&str, &str)], body: &[u8], key: Option<&str>) -> Exchang
         source: Source::Network,
         key: key.map(str::to_string),
         at: "2026-12-21T10:00:00Z".into(),
-        status: 200,
+        status: Some(200),
         request: Message::default(),
         response: Message::from_response(&headers, &Bytes::copy_from_slice(body)),
         request_sha256: "0".repeat(64),
         verify_tls: true,
         via_target: false,
         save: SaveOutcome::NotRecording,
+        simulated: None,
+        target: None,
     }
 }
 
@@ -544,4 +546,16 @@ fn a_saved_edition_closes_its_draft_and_a_refused_one_keeps_it_open() {
 
     drafts.apply_events(vec![DraftEvent::EditSaved { key: KEY.into() }], Some(KEY));
     assert!(drafts.response.is_none());
+}
+
+#[test]
+fn an_entry_without_an_answer_has_nothing_to_edit() {
+    let mut exchange = exchange(&[], b"", Some(&"a".repeat(64)));
+    exchange.status = None;
+    let view = ExchangeView::new(exchange);
+    assert_eq!(response_blocked(&view), Some(Blocked::NoResponse));
+    assert_eq!(
+        ResponseDraft::from_exchange(&view, None).err(),
+        Some(Blocked::NoResponse)
+    );
 }

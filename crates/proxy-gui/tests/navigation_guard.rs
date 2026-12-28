@@ -138,6 +138,7 @@ fn what_the_core_reports_does_not_touch_the_drafts() {
         url_warning: false,
         at: "2026-12-21T10:00:00Z".into(),
         save: SaveOutcome::NotRecording,
+        simulated: None,
     }));
     state.apply(Event::ModeChanged(Mode::ReplayOnly));
     state.apply(Event::ResponsesListed(vec![ResponseSummary {

@@ -7,7 +7,8 @@ use std::sync::{mpsc, Arc};
 use crate::inspector::Exchange;
 use crate::mode::Mode;
 use crate::resend::{ResendError, ResendRequest};
-use crate::store::StoredResponse;
+use crate::simulation::{Simulated, Simulation, SimulationError};
+use crate::store::{ClearReport, StoredResponse};
 use crate::targets::{Target, TargetError};
 use crate::trust::{TrustAction, TrustOutcome, TrustState};
 
@@ -72,6 +73,8 @@ pub struct TrafficEntry {
     pub at: String,
     /// What happened to the stored copy of the response.
     pub save: SaveOutcome,
+    /// The network problem simulated for this request, if any.
+    pub simulated: Option<Simulated>,
 }
 
 /// Summary of one stored entry for the responses list.
@@ -108,6 +111,11 @@ pub enum Command {
     },
     DiscardOverride(String),
     DeleteResponse(String),
+    /// Removes every recorded response and edit of `set` and nothing else.
+    /// The set travels in the command so it is the one the user confirmed.
+    ClearResponses {
+        set: String,
+    },
     ExportCa {
         path: PathBuf,
     },
@@ -131,6 +139,14 @@ pub enum Command {
     },
     /// Removes the target with this prefix from the active set.
     DeleteTarget(String),
+    /// Sets what is simulated for the target of the active set with this
+    /// prefix; an inactive simulation removes it.
+    SetSimulation {
+        prefix: String,
+        simulation: Simulation,
+    },
+    /// Turns every simulation off, in every set.
+    ClearSimulations,
     /// Sends an edited copy of a request through the proxy, like the app would
     /// (the active mode decides what happens). The answer is a new traffic
     /// entry followed by [`Event::Resent`], or [`Event::ResendRejected`].
@@ -166,6 +182,19 @@ pub enum Event {
         active: String,
     },
     ResponsesListed(Vec<ResponseSummary>),
+    /// How many responses `set` holds, the ones that cannot be read included.
+    /// It follows every [`Event::ResponsesListed`].
+    StoreCounted {
+        set: String,
+        total: usize,
+        edited: usize,
+        unreadable: usize,
+    },
+    /// Answer to [`Command::ClearResponses`], also when something remained.
+    ResponsesCleared {
+        set: String,
+        report: ClearReport,
+    },
     ResponseDetail {
         key: String,
         recorded: Option<Box<StoredResponse>>,
@@ -202,6 +231,17 @@ pub enum Event {
     TargetRejected {
         prefix: String,
         error: TargetError,
+    },
+    /// The simulations of the targets of `set` (the active one), by prefix.
+    /// It follows every [`Event::TargetsListed`] and every change.
+    SimulationsListed {
+        set: String,
+        simulations: Vec<(String, Simulation)>,
+    },
+    /// A simulation was refused; nothing changed.
+    SimulationRejected {
+        prefix: String,
+        error: SimulationError,
     },
     Warning {
         kind: WarningKind,
