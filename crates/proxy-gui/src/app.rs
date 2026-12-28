@@ -11,7 +11,7 @@ use crate::exchange_edit::{finish_resend, Drafts};
 use crate::state::{describe_start_error, AppState, Inspected, Screen};
 use crate::theme;
 use crate::views::settings::SettingsPanels;
-use crate::views::{exchange, mode_bar, responses, settings, status, traffic};
+use crate::views::{exchange, left_column, mode_bar, responses, settings, status};
 
 /// Default port when `PROXY_PORT` is not set.
 const DEFAULT_PORT: u16 = 8080;
@@ -165,20 +165,12 @@ impl ProxyApp {
         Vec::new()
     }
 
-    /// Traffic and stored responses on the left, the selected response in the middle.
+    /// Traffic or stored responses on the left, the selected one in the middle.
     fn show_main(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
         egui::Panel::left("left")
             .default_size(320.0)
             .show(ui, |ui| {
-                let height = ui.available_height();
-                egui::Panel::top("traffic_panel")
-                    .default_size(height * 0.55)
-                    .show(ui, |ui| {
-                        ui.strong("Tráfico");
-                        commands.extend(traffic::show(ui, &mut self.state));
-                    });
-                ui.strong("Respuestas guardadas");
-                commands.extend(responses::show_list(ui, &mut self.state));
+                commands.extend(left_column::show(ui, &mut self.state));
             });
         egui::CentralPanel::default().show(ui, |ui| {
             if matches!(self.state.inspected, Inspected::Nothing) {

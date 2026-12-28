@@ -115,6 +115,25 @@ pub enum Screen {
     Settings,
 }
 
+/// The list shown in the left column of the main screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    /// Live traffic.
+    Traffic,
+    /// Stored responses of the active set.
+    Responses,
+}
+
+impl Panel {
+    /// The panel that suits `mode`: only replaying is about what is stored.
+    pub fn for_mode(mode: Mode) -> Panel {
+        match mode {
+            Mode::ReplayOnly => Panel::Responses,
+            Mode::Record | Mode::Passthrough | Mode::CacheFallback => Panel::Traffic,
+        }
+    }
+}
+
 /// Everything the views need to draw.
 #[derive(Debug)]
 pub struct AppState {
@@ -132,6 +151,12 @@ pub struct AppState {
     pub inspected: Inspected,
     pub messages: Vec<UiMessage>,
     pub filter: String,
+    /// The list the left column shows.
+    pub panel: Panel,
+    /// Filter text of the stored responses, independent from `filter`.
+    pub responses_filter: String,
+    /// Key of the stored response the list has to bring into view.
+    pub reveal: Option<String>,
     /// Targets of the active set.
     pub targets: Vec<Target>,
     /// How many target lists were applied; the form uses it to know that a
@@ -225,6 +250,16 @@ pub fn describe_resend_error(error: &ResendError) -> String {
     }
 }
 
+/// Whether an entry passes a list filter: the text, without the spaces around
+/// it, is part of «method address status», whatever the case.
+pub fn matches_filter(filter: &str, method: &str, url: &str, status: Option<u16>) -> bool {
+    let filter = filter.trim();
+    filter.is_empty()
+        || format!("{method} {url} {}", status.unwrap_or(0))
+            .to_lowercase()
+            .contains(&filter.to_lowercase())
+}
+
 /// Spanish, user-facing description of a start failure (FR-016).
 pub fn describe_start_error(error: &StartError) -> String {
     match error {
@@ -253,6 +288,9 @@ impl AppState {
             inspected: Inspected::Nothing,
             messages: Vec::new(),
             filter: String::new(),
+            panel: Panel::for_mode(mode),
+            responses_filter: String::new(),
+            reveal: None,
             targets: Vec::new(),
             target_listings: 0,
             target_rejections: 0,
@@ -384,7 +422,15 @@ impl AppState {
         self.pending_resend = None;
         match navigation {
             Navigation::Inspect(id) => vec![self.inspect(id)],
-            Navigation::Select(key) => vec![self.select(&key)],
+            Navigation::Select(key) => {
+                // Coming from the inspector, the row may be anywhere in the
+                // list; a click in the list itself must not move it.
+                if !matches!(self.inspected, Inspected::Nothing) {
+                    self.reveal = Some(key.clone());
+                }
+                self.panel = Panel::Responses;
+                vec![self.select(&key)]
+            }
             Navigation::SelectSet(name) => vec![Command::SelectSet(name)],
             Navigation::DeleteSet(name) => vec![Command::DeleteSet(name)],
             Navigation::Screen(screen) => {
@@ -411,16 +457,33 @@ impl AppState {
 
     /// Traffic entries matching the filter text (case-insensitive).
     pub fn visible_traffic(&self) -> Vec<&TrafficEntry> {
-        let filter = self.filter.to_lowercase();
         self.traffic
             .iter()
-            .filter(|t| {
-                filter.is_empty()
-                    || format!("{} {} {}", t.method, t.url, t.status.unwrap_or(0))
-                        .to_lowercase()
-                        .contains(&filter)
-            })
+            .filter(|t| matches_filter(&self.filter, &t.method, &t.url, t.status))
             .collect()
+    }
+
+    /// Stored responses matching their own filter text.
+    pub fn visible_responses(&self) -> Vec<&ResponseSummary> {
+        self.responses
+            .iter()
+            .filter(|r| matches_filter(&self.responses_filter, &r.method, &r.url, Some(r.status)))
+            .collect()
+    }
+
+    /// Whether the selected response is in the list but the filter hides it.
+    pub fn selected_hidden_by_filter(&self) -> bool {
+        self.selected.as_ref().is_some_and(|key| {
+            self.responses.iter().any(|r| &r.key == key)
+                && !self.visible_responses().iter().any(|r| &r.key == key)
+        })
+    }
+
+    /// Empties the filter of the stored responses and asks the list to bring
+    /// the selected one into view.
+    pub fn clear_responses_filter(&mut self) {
+        self.responses_filter.clear();
+        self.reveal = self.selected.clone();
     }
 
     /// Number of traffic entries served from the cache or an edit.
@@ -444,6 +507,10 @@ impl AppState {
                 ]
             }
             Event::ModeChanged(mode) => {
+                // Hearing the same mode again keeps the panel the user picked.
+                if mode != self.mode {
+                    self.panel = Panel::for_mode(mode);
+                }
                 self.mode = mode;
                 Vec::new()
             }

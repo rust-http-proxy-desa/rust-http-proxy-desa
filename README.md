@@ -165,14 +165,22 @@ las peticiones en modo proxy clásico siguen verificando el certificado.
 
 ## Inspeccionar el tráfico
 
+La columna izquierda muestra **un panel a la vez**: *Tráfico* o *Respuestas guardadas*, con
+todo el alto. Arriba, un selector indica cuántas entradas tiene cada uno y permite cambiar con
+un clic. Al cambiar de modo se muestra el que corresponde: *Respuestas guardadas* en *Solo
+caché* y *Tráfico* en los demás. Si eliges otro a mano, se respeta hasta el siguiente cambio de
+modo. Cambiar de panel no cierra lo que tienes abierto en el centro.
+
 **Tráfico** y **Respuestas guardadas** se dibujan como un árbol: cada **destino** (el servidor
 real, con su esquema y puerto, por ejemplo `http://127.0.0.1:9000`) es una carpeta que se
 pliega con un clic y muestra entre paréntesis cuántas entradas tiene; dentro van las **rutas**
 (`/session`, `/message?id=3`), cada una con su método (de color según sea lectura, alta,
 cambio o borrado), su estado (también de color) y, en el borde izquierdo, una franja del color de
 dónde salió la respuesta (red, caché, edición o error). Los destinos salen en el
-orden en que aparecieron, y la dirección completa se ve al dejar el ratón sobre la ruta. El
-filtro de **Tráfico** oculta los destinos que se quedan sin coincidencias. Lo que el propio
+orden en que aparecieron, y la dirección completa se ve al dejar el ratón sobre la ruta. Los
+dos paneles tienen su propio **filtro** (por método, dirección o estado, sin distinguir
+mayúsculas), que oculta los destinos que se quedan sin coincidencias y avisa cuando no coincide
+nada. Lo que el propio
 proxy contesta sin llegar a ningún servidor (por ejemplo, una ruta sin destino configurado)
 cuelga de «sin destino».
 
@@ -199,7 +207,8 @@ ponga lenta; la interfaz lo avisa.
   muestra con sangría, sin cambiar el orden de sus claves. Otras compresiones (`zstd`) y los
   cuerpos binarios se indican, pero no se pueden mostrar como texto.
 - Si la petición también está en *Respuestas guardadas*, el botón *Abrir en respuestas
-  guardadas* salta a ella para editarla.
+  guardadas* salta a ella para editarla: cambia al panel *Respuestas
+  guardadas* y la deja marcada y a la vista.
 
 ## Editar una respuesta
 

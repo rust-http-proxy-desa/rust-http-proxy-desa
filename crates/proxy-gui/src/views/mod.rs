@@ -4,6 +4,7 @@
 pub mod body;
 pub mod editor;
 pub mod exchange;
+pub mod left_column;
 pub mod mode_bar;
 pub mod responses;
 pub mod sets;

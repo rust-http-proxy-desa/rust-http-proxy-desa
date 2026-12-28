@@ -29,6 +29,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
             ui.spacing_mut().item_spacing.y = 2.0;
             // One fold per destination, with the routes asked of it inside.
             let visible = state.visible_traffic();
+            if visible.is_empty() && !state.traffic.is_empty() {
+                ui.label(egui::RichText::new("Ninguna petición coincide con el filtro.").weak());
+            }
             let groups = group_by_destination(visible.iter().map(|e| (e.url.as_str(), *e)));
             for group in &groups {
                 egui::CollapsingHeader::new(destination_header(

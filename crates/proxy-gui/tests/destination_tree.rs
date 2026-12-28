@@ -182,3 +182,21 @@ fn a_traffic_row_has_its_method_route_and_status_apart() {
     assert!(has_line(&text, "/session"), "{text}");
     assert!(has_line(&text, "200"), "{text}");
 }
+
+#[test]
+fn a_traffic_filter_with_no_match_says_so() {
+    let mut state = traffic_state();
+    state.filter = "zzz".into();
+    let text = ListScreen::traffic(state).text();
+    assert!(
+        text.contains("Ninguna petición coincide con el filtro."),
+        "{text}"
+    );
+    assert!(!text.contains("Aún no hay peticiones."), "{text}");
+
+    let mut empty = AppState::new(Mode::Passthrough);
+    empty.filter = "zzz".into();
+    let text = ListScreen::traffic(empty).text();
+    assert!(text.contains("Aún no hay peticiones."), "{text}");
+    assert!(!text.contains("Ninguna petición"), "{text}");
+}

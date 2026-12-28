@@ -13,6 +13,33 @@ use crate::tree::group_by_destination;
 pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
     let mut commands = Vec::new();
     let mut clicked = None;
+    ui.add(
+        theme::field(&mut state.responses_filter)
+            .hint_text("Filtrar por método, dirección o estado…")
+            .desired_width(f32::INFINITY),
+    );
+    ui.add_space(2.0);
+    if state.selected_hidden_by_filter() {
+        let mut clear = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("La respuesta abierta está oculta por el filtro.")
+                    .small()
+                    .color(theme::WARNING),
+            );
+            clear = ui.small_button("Quitar filtro").clicked();
+        });
+        if clear {
+            state.clear_responses_filter();
+        }
+    }
+    // A row that is gone or filtered out is not going to be drawn: forget it.
+    if let Some(key) = &state.reveal {
+        if !state.visible_responses().iter().any(|r| &r.key == key) {
+            state.reveal = None;
+        }
+    }
+    let mut revealed = false;
     egui::ScrollArea::vertical()
         .id_salt("responses")
         .show(ui, |ui| {
@@ -22,8 +49,17 @@ pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                 );
             }
             // One fold per destination, with the routes stored for it inside.
-            let groups = group_by_destination(state.responses.iter().map(|r| (r.url.as_str(), r)));
+            let visible = state.visible_responses();
+            if visible.is_empty() && !state.responses.is_empty() {
+                ui.label(egui::RichText::new("Ninguna respuesta coincide con el filtro.").weak());
+            }
+            let groups = group_by_destination(visible.iter().map(|r| (r.url.as_str(), *r)));
             for group in &groups {
+                // Its fold is held open until the row has been drawn.
+                let reveals = group
+                    .items
+                    .iter()
+                    .any(|(_, r)| state.reveal.as_deref() == Some(r.key.as_str()));
                 egui::CollapsingHeader::new(destination_header(
                     ui,
                     group.destination,
@@ -31,17 +67,21 @@ pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                 ))
                 .id_salt(("responses", group.destination))
                 .default_open(true)
+                .open(reveals.then_some(true))
                 .show_background(true)
                 .show(ui, |ui| {
                     for (route, response) in &group.items {
                         ui.horizontal(|ui| {
                             let selected = state.selected.as_deref() == Some(response.key.as_str());
                             let label = row_label(ui, response, route);
-                            if ui
+                            let row = ui
                                 .selectable_label(selected, label)
-                                .on_hover_text(&response.url)
-                                .clicked()
-                            {
+                                .on_hover_text(&response.url);
+                            if state.reveal.as_deref() == Some(response.key.as_str()) {
+                                row.scroll_to_me(Some(egui::Align::Center));
+                                revealed = true;
+                            }
+                            if row.clicked() {
                                 clicked = Some(response.key.clone());
                             }
                             if response.url_warning {
@@ -54,6 +94,9 @@ pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                 });
             }
         });
+    if revealed {
+        state.reveal = None;
+    }
     if let Some(key) = clicked {
         commands.extend(state.navigate(Navigation::Select(key)));
     }

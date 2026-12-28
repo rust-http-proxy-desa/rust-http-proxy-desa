@@ -136,6 +136,23 @@ fn the_active_mode_follows_the_core() {
 }
 
 #[test]
+fn the_traffic_filter_ignores_surrounding_spaces() {
+    let mut state = AppState::new(Mode::Record);
+    for url in ["http://a/users", "http://a/orders"] {
+        state.apply(Event::Traffic(traffic(
+            url,
+            Source::Network,
+            200,
+            Mode::ReplayOnly,
+        )));
+    }
+    state.filter = "  orders  ".into();
+    assert_eq!(state.visible_traffic().len(), 1);
+    state.filter = "   ".into();
+    assert_eq!(state.visible_traffic().len(), 2);
+}
+
+#[test]
 fn traffic_is_listed_filtered_and_bounded() {
     let mut state = AppState::new(Mode::Record);
     state.apply(Event::Traffic(traffic(

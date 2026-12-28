@@ -10,7 +10,7 @@ use proxy_core::Mode;
 use proxy_gui::exchange_edit::Drafts;
 use proxy_gui::state::AppState;
 use proxy_gui::views::settings::{self, SettingsPanels};
-use proxy_gui::views::{exchange, responses, status, traffic};
+use proxy_gui::views::{exchange, left_column, responses, status, traffic};
 
 pub const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -124,6 +124,33 @@ impl ListScreen {
 
     pub fn responses(state: AppState) -> Self {
         Self::new(state, responses::show_list, 400.0)
+    }
+
+    /// The whole left column: the panel selector and the visible list.
+    pub fn left_column(state: AppState) -> Self {
+        Self::new(state, left_column::show, 400.0)
+    }
+
+    /// Where the first text that contains `needle` was painted.
+    pub fn position_of(&self, needle: &str) -> Option<egui::Pos2> {
+        position_in(&self.last, needle)
+    }
+
+    /// Like [`Self::position_of`], but only for text that can be seen: what a
+    /// scroll area cuts off does not count.
+    pub fn visible_position_of(&self, needle: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(text) if text.galley.text().contains(needle) => {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, needle)),
+                _ => None,
+            }
+        }
+        self.last.shapes.iter().find_map(|clipped| {
+            find(&clipped.shape, needle).filter(|pos| clipped.clip_rect.contains(*pos))
+        })
     }
 
     /// The status bar, as wide as the window it lives in.
