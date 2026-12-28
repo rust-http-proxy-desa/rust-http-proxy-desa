@@ -114,7 +114,8 @@ fn relative_nested_and_certificate_folders_are_refused() {
         assert_eq!(t.plan(Path::new(relative)), refused(Refusal::NotAbsolute));
     }
     assert_eq!(
-        t.plan(&t.path("new/../x")),
+        // Not from `t.path`: on Windows joining onto a canonical path resolves `..`.
+        t.plan(&t.tmp.path().join("new").join("..").join("x")),
         refused(Refusal::NotAbsolute),
         "`..` is not a full path"
     );

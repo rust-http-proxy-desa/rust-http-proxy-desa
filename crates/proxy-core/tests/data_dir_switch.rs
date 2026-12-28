@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 use proxy_core::api::{Command, Event};
-use proxy_core::location::{Plan, Refusal, SETTINGS_FILE};
+use proxy_core::location::{Plan, SETTINGS_FILE};
 use proxy_core::Mode;
 
 fn send(proxy: &TestProxy, command: Command) {
@@ -145,6 +145,7 @@ async fn nothing_recorded_during_the_change_is_lost() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_change_that_fails_leaves_everything_as_it_was() {
+    use proxy_core::location::Refusal;
     use std::os::unix::fs::PermissionsExt;
     let proxy = TestProxy::start(Mode::Passthrough);
     send(&proxy, Command::CreateSet("team".into()));
