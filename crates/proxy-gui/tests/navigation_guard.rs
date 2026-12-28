@@ -184,3 +184,20 @@ fn changing_the_data_folder_with_unsaved_changes_asks_first() {
     ));
     assert!(state.data.changing);
 }
+
+#[test]
+fn clearing_the_traffic_asks_only_when_the_open_entry_would_be_lost() {
+    let mut state = dirty_state();
+    state.dirty = true;
+    let commands = state.navigate(Navigation::ClearTraffic);
+    assert!(matches!(commands.as_slice(), [Command::ClearTraffic]));
+
+    state.inspect(7);
+    assert!(state.navigate(Navigation::ClearTraffic).is_empty());
+    assert_eq!(state.pending, Some(Navigation::ClearTraffic));
+    let commands = state.confirm_pending();
+    assert!(matches!(commands.as_slice(), [Command::ClearTraffic]));
+    state.apply(Event::TrafficCleared);
+    assert_eq!(state.inspected, Inspected::Nothing);
+    assert!(state.traffic.is_empty());
+}

@@ -4,7 +4,7 @@
 mod common;
 
 use common::ListScreen;
-use proxy_core::api::{Event, ResponseSummary, SaveOutcome, Source, TrafficEntry};
+use proxy_core::api::{Command, Event, ResponseSummary, SaveOutcome, Source, TrafficEntry};
 use proxy_core::Mode;
 use proxy_gui::state::{AppState, Panel};
 
@@ -110,4 +110,24 @@ fn the_list_takes_the_whole_height() {
             .fold(0.0, f32::max);
         assert!(lowest > 540.0, "the last visible row is at {lowest}");
     }
+}
+
+#[test]
+fn the_traffic_tab_clears_what_was_recorded() {
+    let mut state = AppState::new(Mode::Passthrough);
+    let mut screen = ListScreen::traffic(state);
+    screen.click_exact("Borrar tráfico");
+    assert!(screen.commands.is_empty(), "nothing to clear yet");
+
+    state = AppState::new(Mode::Passthrough);
+    state.apply(Event::Traffic(entry(1, "http://h/a")));
+    let mut screen = ListScreen::traffic(state);
+    assert!(screen.click_exact("Borrar tráfico"));
+    assert!(matches!(
+        screen.commands.as_slice(),
+        [Command::ClearTraffic]
+    ));
+    screen.state.apply(Event::TrafficCleared);
+    screen.frames(2);
+    assert!(screen.text().contains("Aún no hay peticiones."));
 }

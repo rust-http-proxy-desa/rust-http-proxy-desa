@@ -251,6 +251,9 @@ ponga lenta; la interfaz lo avisa.
   guardadas* salta a ella para editarla: cambia al panel *Respuestas
   guardadas* y la deja marcada y a la vista.
 
+**Borrar tráfico** (pestaña *Tráfico*) vacía la lista y olvida lo que el inspector tenía en
+memoria. Las respuestas guardadas no se tocan.
+
 ## Editar una respuesta
 
 Desde la interfaz hay dos sitios:

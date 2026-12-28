@@ -101,6 +101,8 @@ pub enum Navigation {
     DeleteSet(String),
     /// Go to another screen.
     Screen(Screen),
+    /// Forget the traffic list, the open entry included.
+    ClearTraffic,
     /// Use another data folder, as the plan that was confirmed says.
     ChangeDataDir { path: PathBuf, plan: Plan },
 }
@@ -476,6 +478,8 @@ impl AppState {
             Navigation::DeleteSet(name) => *name == self.active_set,
             Navigation::Screen(screen) => *screen != self.screen,
             Navigation::ChangeDataDir { .. } => true,
+            // A saved response that is open stays.
+            Navigation::ClearTraffic => !matches!(self.inspected, Inspected::Nothing),
         }
     }
 
@@ -523,6 +527,7 @@ impl AppState {
                 self.screen = screen;
                 Vec::new()
             }
+            Navigation::ClearTraffic => vec![Command::ClearTraffic],
             Navigation::ChangeDataDir { path, plan } => {
                 self.data.changing = true;
                 vec![Command::ChangeDataDir { path, plan }]
@@ -797,6 +802,14 @@ impl AppState {
                     Severity::Info,
                     format!("Certificado exportado a {}", path.display()),
                 );
+                Vec::new()
+            }
+            Event::TrafficCleared => {
+                self.traffic.clear();
+                self.resent.clear();
+                self.pending_resend = None;
+                self.inspected = Inspected::Nothing;
+                self.inspected_detail = None;
                 Vec::new()
             }
             Event::DataDir {

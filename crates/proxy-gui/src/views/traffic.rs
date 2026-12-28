@@ -12,10 +12,21 @@ use crate::tree::group_by_destination;
 
 /// Draws the filter box and the traffic list; returns the commands triggered.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
-    ui.add(
-        theme::field(&mut state.filter)
-            .hint_text("Filtrar por método, dirección o estado…")
-            .desired_width(f32::INFINITY),
+    let any = !state.traffic.is_empty();
+    let mut clear = false;
+    theme::field_with_button(
+        ui,
+        &mut state.filter,
+        "Filtrar por método, dirección o estado…",
+        |ui| {
+            let button = ui
+                .add_enabled_ui(any, |ui| theme::danger_button(ui, "Borrar tráfico"))
+                .inner
+                .on_hover_text("Vacía esta lista. Las respuestas guardadas no se borran.")
+                .on_disabled_hover_text("No hay tráfico que borrar");
+            clear = button.clicked();
+            button
+        },
     );
     ui.add_space(2.0);
     let open = state.inspected_id();
@@ -82,6 +93,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                 });
             }
         });
+    if clear {
+        return state.navigate(Navigation::ClearTraffic);
+    }
     clicked
         .map(|id| state.navigate(Navigation::Inspect(id)))
         .unwrap_or_default()

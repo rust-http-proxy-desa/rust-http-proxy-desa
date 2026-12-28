@@ -468,6 +468,10 @@ pub(crate) fn handle_command(shared: &Arc<Shared>, command: Command) {
                 simulations: Vec::new(),
             });
         }
+        Command::ClearTraffic => {
+            shared.inspector.clear();
+            shared.emitter.emit(Event::TrafficCleared);
+        }
         Command::GetDataDir => emit_data_dir(shared),
         Command::InspectDataDir { path } => {
             let plan = location::inspect(&path, &shared.store.root(), &shared.config_dir);

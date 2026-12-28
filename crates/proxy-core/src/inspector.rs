@@ -497,6 +497,13 @@ impl Inspector {
         }
     }
 
+    /// Forgets every exchange.
+    pub fn clear(&self) {
+        let mut inner = self.lock();
+        inner.exchanges.clear();
+        inner.bytes = 0;
+    }
+
     /// The exchange with this id, if it is still kept.
     pub fn get(&self, id: u64) -> Option<Exchange> {
         self.lock()

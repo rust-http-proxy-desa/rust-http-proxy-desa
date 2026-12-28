@@ -152,6 +152,8 @@ pub enum Command {
     /// (the active mode decides what happens). The answer is a new traffic
     /// entry followed by [`Event::Resent`], or [`Event::ResendRejected`].
     Resend(Box<ResendRequest>),
+    /// Forgets the exchanges kept in memory. Nothing saved is touched.
+    ClearTraffic,
     /// Asks which data folder is in use.
     GetDataDir,
     /// Asks what choosing this data folder would do. It changes nothing.
@@ -270,6 +272,9 @@ pub enum Event {
     ResendRejected {
         error: ResendError,
     },
+    /// Answer to [`Command::ClearTraffic`]: every entry emitted before it is
+    /// gone.
+    TrafficCleared,
     DataDir {
         path: PathBuf,
         is_default: bool,
