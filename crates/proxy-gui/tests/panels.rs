@@ -31,6 +31,7 @@ fn summary(key: &str) -> ResponseSummary {
         has_override: false,
         url_warning: false,
         recorded_at: None,
+        refresh_failure: None,
     }
 }
 
@@ -47,6 +48,7 @@ fn stored(key: &str) -> StoredResponse {
         recorded_at: None,
         edited_at: None,
         url_warning: false,
+        refresh_failure: None,
     }
 }
 
@@ -56,6 +58,8 @@ fn the_panel_of_each_mode() {
         (Mode::Record, Panel::Traffic),
         (Mode::Passthrough, Panel::Traffic),
         (Mode::CacheFallback, Panel::Traffic),
+        (Mode::Refresh, Panel::Traffic),
+        (Mode::Selective, Panel::Traffic),
         (Mode::ReplayOnly, Panel::Responses),
     ] {
         assert_eq!(Panel::for_mode(mode), panel, "{mode:?}");

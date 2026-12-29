@@ -5,6 +5,7 @@ use eframe::egui;
 use proxy_core::api::Command;
 
 use super::data_dir;
+use super::endpoints::EndpointsPanel;
 use super::sets::SetsPanel;
 use super::status::CaPanel;
 use super::targets::TargetsPanel;
@@ -18,6 +19,7 @@ pub struct SettingsPanels {
     pub targets: TargetsPanel,
     pub sets: SetsPanel,
     pub ca: CaPanel,
+    pub endpoints: EndpointsPanel,
 }
 
 /// Draws the page; returns the commands triggered.
@@ -78,6 +80,10 @@ fn show_card(
             "Certificado HTTPS",
             "Instálalo y confía en él para que la app acepte el HTTPS del proxy.",
         ),
+        Card::Endpoints => (
+            "End-points marcados",
+            "En modo Selectivo, estos salen del caché; el resto va al servidor.",
+        ),
     };
     theme::card(ui, |ui| {
         theme::card_title(ui, title, subtitle);
@@ -86,6 +92,7 @@ fn show_card(
             Card::Sets => commands.extend(panels.sets.show(ui, state)),
             Card::DataDir => commands.extend(data_dir::show(ui, state)),
             Card::Certificate => commands.extend(panels.ca.show(ui, state)),
+            Card::Endpoints => commands.extend(panels.endpoints.show(ui, state)),
         }
     });
 }

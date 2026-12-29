@@ -355,6 +355,41 @@ async fn cache_fallback_treats_them_as_a_real_network_failure() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn refresh_serves_what_is_stored_and_writes_nothing_under_a_fault() {
+    let (proxy, upstream) = with_stored(Mode::Refresh).await;
+    let (hits, files) = (upstream.hits(), recordings(&proxy));
+    for fault in [Fault::NoNetwork, TIMEOUT] {
+        simulate(&proxy, "/", 0, Some(fault));
+        let (status, headers, _, _) = get(&proxy, "/json").await;
+        assert_eq!(status, 200, "{fault:?}");
+        assert!(headers.contains(&("x-proxy-cache".into(), "HIT".into())));
+        let entry = next_entry(&proxy);
+        assert_eq!(
+            (entry.source, entry.save),
+            (Source::Cache, SaveOutcome::ServedAfterFailure)
+        );
+
+        let result = proxy
+            .plain_client()
+            .get(format!("{}/missing", proxy.base_url()))
+            .send()
+            .await;
+        assert!(result.is_err(), "{fault:?}");
+        assert_eq!(next_entry(&proxy).save, SaveOutcome::NotRecording);
+    }
+    simulate(&proxy, "/", 0, Some(Fault::ServerError));
+    assert_eq!(get(&proxy, "/json").await.0, 500);
+    assert_eq!(next_entry(&proxy).save, SaveOutcome::NotRecording);
+    assert_eq!(upstream.hits(), hits);
+    assert_eq!(recordings(&proxy), files);
+
+    // Latency alone records as usual.
+    simulate(&proxy, "/", 50, None);
+    get(&proxy, "/json").await;
+    assert_eq!(next_entry(&proxy).save, SaveOutcome::Updated);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn latency_adds_up_and_a_retry_works_once_the_fault_is_off() {
     let (proxy, upstream) = proxy_with_targets(Mode::Passthrough).await;
     simulate(&proxy, "/", LATENCY, Some(Fault::ServerError));

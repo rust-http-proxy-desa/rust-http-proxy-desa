@@ -5,6 +5,7 @@ mod common;
 
 use common::SettingsScreen;
 use proxy_core::api::{Command, Event};
+use proxy_core::endpoints::Endpoint;
 use proxy_core::Mode;
 use proxy_gui::state::AppState;
 
@@ -116,4 +117,46 @@ fn the_wider_the_window_the_shorter_the_page() {
 
     assert!(two < one * 0.8, "two columns: {two} vs one: {one}");
     assert!(three < two, "three columns: {three} vs two: {two}");
+}
+
+fn with_marks(width: f32) -> SettingsScreen {
+    let mut state = state();
+    state.apply(Event::EndpointsListed {
+        set: "ECV4".into(),
+        endpoints: vec![Endpoint::of("GET", "http://a.test/users").unwrap()],
+    });
+    SettingsScreen::with_height(state, width, 2000.0)
+}
+
+#[test]
+fn the_card_of_marked_endpoints_lists_and_removes_them() {
+    for width in [700.0, 1100.0, 1800.0] {
+        let mut screen = with_marks(width);
+        assert!(screen.text().contains("End-points marcados"), "{width}");
+        assert!(screen.text().contains("http://a.test/users"), "{width}");
+        assert!(screen.click_exact("Quitar"));
+        assert!(matches!(
+            screen.take_commands().as_slice(),
+            [Command::SetEndpoint { marked: false, .. }]
+        ));
+    }
+}
+
+#[test]
+fn unmarking_everything_asks_first() {
+    let mut screen = with_marks(1100.0);
+    assert!(screen.click("Quitar todos…"));
+    screen.frames(2);
+    assert!(screen.take_commands().is_empty());
+    assert!(screen.click("Sí, quitar"));
+    assert!(matches!(
+        screen.take_commands().as_slice(),
+        [Command::ClearEndpoints]
+    ));
+}
+
+#[test]
+fn the_card_says_when_nothing_is_marked() {
+    let screen = SettingsScreen::with_height(state(), 1100.0, 2000.0);
+    assert!(screen.text().contains("No hay end-points marcados."));
 }

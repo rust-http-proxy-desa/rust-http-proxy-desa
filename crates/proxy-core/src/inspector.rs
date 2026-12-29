@@ -115,6 +115,7 @@ impl Exchange {
             recorded_at: None,
             edited_at: None,
             url_warning: secrets::url_looks_secret(&self.url),
+            refresh_failure: None,
         })
     }
 }

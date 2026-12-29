@@ -33,6 +33,7 @@ fn summary(key: &str, url: &str) -> ResponseSummary {
         has_override: false,
         url_warning: false,
         recorded_at: None,
+        refresh_failure: None,
     }
 }
 
@@ -130,4 +131,22 @@ fn the_traffic_tab_clears_what_was_recorded() {
     screen.state.apply(Event::TrafficCleared);
     screen.frames(2);
     assert!(screen.text().contains("Aún no hay peticiones."));
+}
+
+#[test]
+fn a_stale_copy_is_marked_at_the_end_of_its_row() {
+    let row = |edited: bool, failed: bool| {
+        let mut state = AppState::new(Mode::ReplayOnly);
+        let mut response = summary("k1", "http://a:9000/kept1");
+        response.has_override = edited;
+        response.refresh_failure = failed.then(|| proxy_core::store::RefreshFailure {
+            status: 500,
+            at: "2026-12-29T10:15:00Z".into(),
+        });
+        state.apply(Event::ResponsesListed(vec![response]));
+        ListScreen::left_column(state).text()
+    };
+    assert!(row(false, true).contains("200  [falló: 500]"));
+    assert!(row(true, true).contains("[editada]  [falló: 500]"));
+    assert!(!row(true, false).contains("falló"));
 }

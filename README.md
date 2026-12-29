@@ -15,6 +15,8 @@ línea de comandos.
 | Grabar | `record` | Si la petición ya está guardada, devuelve lo guardado sin ir a la red; si no, la reenvía a la red y guarda la respuesta |
 | Solo caché | `replay` | Responde solo desde lo guardado; sin respuesta guardada devuelve `504` con `X-Proxy-Cache: MISS` |
 | Caché si falla la red | `fallback` | Prueba la red; si falla, sirve lo guardado (o `502` con `X-Proxy-Cache: ERROR`) |
+| Red y actualizar caché | `refresh` | Prueba la red y [guarda lo que llega](#modo-red-y-actualizar-caché); si falla, sirve lo guardado |
+| Selectivo | `selective` | Lo [marcado](#modo-selectivo) sale del caché; el resto va al servidor |
 | Pasar | `passthrough` | Reenvía sin leer ni escribir la caché |
 
 El modo se puede cambiar en cualquier momento desde la interfaz y afecta a las peticiones nuevas.
@@ -39,7 +41,47 @@ El modo se puede cambiar en cualquier momento desde la interfaz y afecta a las p
   en el cuerpo, quedan guardados.
 - En **Tráfico**, cada entrada de este modo lleva una etiqueta: «guardada», «servida de lo
   guardado» o «no guardada: motivo» (demasiado grande, error al guardar, sin respuesta del
-  servidor). En los demás modos no aparece.
+  servidor). En *Solo caché*, *Caché si falla la red* y *Pasar* no aparece.
+
+### Modo Red y actualizar caché
+
+Cada petición va **siempre** al servidor y la app recibe lo que este responda. La copia guardada
+se mantiene al día, así que al caer la red recibes la última versión que llegó.
+
+| Qué responde el servidor | Qué pasa con lo guardado |
+|--------------------------|--------------------------|
+| Correcta (`2xx`, `3xx`) | Se guarda o sustituye a la anterior |
+| Error (`4xx`, `5xx`) y había una copia correcta | Se conserva la copia y se **marca** |
+| Error sin copia correcta | Se guarda el error |
+| `304` | No cambia el contenido (y quita la marca) |
+| `206` (parcial) | No se guarda |
+| Nada: falla la red | Se sirve tu edición o la copia; sin ninguna, `502` |
+
+- **La marca.** Una copia marcada aparece en *Respuestas guardadas* con `[falló: 500]` y, al
+  abrirla, la fecha del intento. Desaparece con la siguiente respuesta correcta. La app sigue
+  recibiendo la copia sin cambios.
+- **Tus ediciones no se tocan** y siguen teniendo prioridad cuando falla la red: mientras exista
+  una edición, los datos nuevos no se ven sin red.
+- **No hay historial**: cada actualización sustituye a la anterior. Para fijar una versión usa
+  una edición u otro [conjunto](#conjuntos).
+- **Ojo con el `304`.** Si tu app o el navegador ya tenían los datos, el servidor puede contestar
+  sin enviarlos. Si el proxy tampoco tenía copia, no habrá nada que servir sin red.
+- Las escrituras (`POST`, `PUT`…) llegan siempre al servidor. Sin red se sirve la respuesta de
+  una petición idéntica anterior, aunque la escritura no se haya hecho.
+- Vale lo mismo que en *Grabar* sobre credenciales, sesiones y tamaño máximo.
+- En **Tráfico**: «guardada», «actualizada», «no actualizada: error del servidor», «sin
+  cambios», «servida de lo guardado: falló la red» o «no guardada: motivo».
+
+### Modo Selectivo
+
+Sirve para fijar unas pocas llamadas y seguir usando el servidor real para las demás.
+
+- **Marcar:** con el botón «marcar» de cualquier fila de *Tráfico* o *Respuestas guardadas*, en cualquier modo. La lista completa está en *Configuración → End-points marcados*.
+- **Qué cubre una marca:** método, servidor y ruta, con cualquier parámetro o cuerpo. Cada variante guarda su propia copia. `/users/1` y `/users/2` son end-points distintos.
+- **Marcado:** como en *Grabar*. Si hay copia o edición, no se contacta con el servidor; si no, se pide y se guarda.
+- **Sin marcar:** como en *Pasar*. No se lee ni se guarda nada, así que sin red falla aunque haya una copia.
+
+Las marcas son de cada conjunto (`endpoints.json`). La línea de comandos las usa con `--mode selective`, pero no tiene órdenes para editarlas.
 
 ## Uso rápido
 
@@ -47,7 +89,7 @@ El modo se puede cambiar en cualquier momento desde la interfaz y afecta a las p
 cargo build --workspace
 
 # Línea de comandos
-cargo run -p proxy-cli -- run --port 8080 --mode record
+cargo run -p proxy-cli -- run --port 8080 --mode record   # o replay, fallback, refresh, selective, passthrough
 curl -x http://127.0.0.1:8080 http://example.com/
 
 # Interfaz de escritorio (PROXY_PORT cambia el puerto, por defecto 8080)
@@ -186,8 +228,8 @@ Qué recibe tu app con cada fallo, según el modo:
 | Modo | Error 500 | Timeout | Sin red |
 |------|-----------|---------|---------|
 | Grabar, Solo caché, Pasar | `500` | espera y corte | corte |
-| Caché si falla la red, con guardada | `500` | espera y la guardada | la guardada |
-| Caché si falla la red, sin guardada | `500` | espera y corte | corte |
+| Caché si falla la red o Red y actualizar caché, con guardada | `500` | espera y la guardada | la guardada |
+| Caché si falla la red o Red y actualizar caché, sin guardada | `500` | espera y corte | corte |
 
 El `500` lleva `X-Proxy-Cache: SIMULATED`. En un **corte** la conexión se cierra sin enviar nada,
 como en un fallo de red. Con un fallo activo la petición no llega al servidor y la caché no

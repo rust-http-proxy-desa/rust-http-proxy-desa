@@ -41,6 +41,8 @@ pub struct FakeUpstream {
     pub last_method: Arc<Mutex<String>>,
     /// Raw body of the most recent request.
     pub last_body: Arc<Mutex<Vec<u8>>>,
+    /// What `/dynamic` answers.
+    dynamic: Arc<Mutex<Dynamic>>,
     stop: Option<watch::Sender<bool>>,
     /// Whether the server speaks TLS.
     pub tls: bool,
@@ -56,12 +58,40 @@ impl FakeUpstream {
         self.hits.load(Ordering::SeqCst)
     }
 
+    /// Changes what `/dynamic` answers from now on.
+    pub fn set_dynamic(&self, status: u16, headers: &[(&str, &str)], body: &[u8]) {
+        *self.dynamic.lock().unwrap() = Dynamic {
+            status,
+            headers: headers
+                .iter()
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect(),
+            body: body.to_vec(),
+        };
+    }
+
     /// Simulates the network going away: the port stops accepting.
     pub async fn stop(&mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(true);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+struct Dynamic {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Default for Dynamic {
+    fn default() -> Self {
+        Self {
+            status: 200,
+            headers: Vec::new(),
+            body: b"v1".to_vec(),
+        }
     }
 }
 
@@ -73,6 +103,7 @@ struct Recorder {
     last_uri: Arc<Mutex<String>>,
     last_method: Arc<Mutex<String>>,
     last_body: Arc<Mutex<Vec<u8>>>,
+    dynamic: Arc<Mutex<Dynamic>>,
 }
 
 async fn respond(
@@ -133,6 +164,15 @@ async fn respond(
             .header("content-type", "application/json")
             .header("content-encoding", "compress")
             .body(Full::new(Bytes::from_static(&[0x1f, 0x9d, 0x90]))),
+        // Whatever the test asked for last.
+        "/dynamic" => {
+            let dynamic = recorder.dynamic.lock().unwrap();
+            let mut builder = builder.status(dynamic.status);
+            for (name, value) in &dynamic.headers {
+                builder = builder.header(name, value);
+            }
+            builder.body(Full::new(Bytes::from(dynamic.body.clone())))
+        }
         "/big" => {
             let n: usize = query
                 .strip_prefix("n=")
@@ -280,6 +320,7 @@ async fn spawn_with(tls: Option<tokio_rustls::TlsAcceptor>) -> FakeUpstream {
         last_uri: recorder.last_uri,
         last_method: recorder.last_method,
         last_body: recorder.last_body,
+        dynamic: recorder.dynamic,
         stop: Some(stop_tx),
         tls: false,
     }

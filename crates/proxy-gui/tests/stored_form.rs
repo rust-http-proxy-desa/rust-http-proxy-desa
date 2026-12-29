@@ -39,6 +39,7 @@ impl StoredScreen {
             recorded_at: Some("t1".into()),
             edited_at: None,
             url_warning: false,
+            refresh_failure: None,
         };
         let mut state = AppState::new(Mode::Passthrough);
         state.selected = Some(KEY.into());
@@ -170,4 +171,36 @@ fn a_text_that_cannot_be_edited_is_still_shown() {
         "{text}"
     );
     assert!(text.contains("palabra palabra"), "{text}");
+}
+
+#[test]
+fn a_stale_copy_says_when_the_last_attempt_failed() {
+    let mark = |at: &str| {
+        Some(proxy_core::store::RefreshFailure {
+            status: 500,
+            at: at.into(),
+        })
+    };
+    let mut screen = StoredScreen::new(&[("content-type", "text/plain")], b"ok");
+    assert!(!screen.text().contains("desfasada"));
+    let detail = screen.state.detail.as_mut().unwrap();
+    detail.recorded.as_mut().unwrap().refresh_failure = mark("2026-12-29T10:15:42.5Z");
+    screen.frame(Vec::new());
+    let expected = "⚠ Puede estar desfasada: el último intento de actualizarla recibió un \
+                    error 500 (2026-12-29 10:15 UTC).";
+    assert!(screen.text().contains(expected), "{}", screen.text());
+
+    // Also with an edit open: the mark belongs to the recording.
+    let detail = screen.state.detail.as_mut().unwrap();
+    let mut edit = detail.recorded.clone().unwrap();
+    edit.refresh_failure = None;
+    detail.edited = Some(edit);
+    screen.frame(Vec::new());
+    assert!(screen.text().contains(expected), "{}", screen.text());
+
+    // A date in another shape is shown as it is.
+    let detail = screen.state.detail.as_mut().unwrap();
+    detail.recorded.as_mut().unwrap().refresh_failure = mark("ayer ñandú");
+    screen.frame(Vec::new());
+    assert!(screen.text().contains("(ayer ñandú)"), "{}", screen.text());
 }

@@ -33,6 +33,7 @@ fn summary(key: &str, method: &str, url: &str, status: u16, edited: bool) -> Res
         has_override: edited,
         url_warning: false,
         recorded_at: None,
+        refresh_failure: None,
     }
 }
 

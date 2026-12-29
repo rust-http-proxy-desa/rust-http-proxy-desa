@@ -134,3 +134,43 @@ fn no_label_is_drawn_for_an_entry_that_did_not_record() {
         }
     }
 }
+
+#[test]
+fn the_row_and_the_detail_say_what_the_refresh_mode_did() {
+    for (save, source, label) in [
+        (SaveOutcome::Updated, Source::Network, "actualizada"),
+        (
+            SaveOutcome::KeptAfterError,
+            Source::Network,
+            "no actualizada: error del servidor",
+        ),
+        (SaveOutcome::NotModified, Source::Network, "sin cambios"),
+        (
+            SaveOutcome::ServedAfterFailure,
+            Source::Cache,
+            "servida de lo guardado: falló la red",
+        ),
+        (
+            SaveOutcome::NotStored(NotStoredReason::Partial),
+            Source::Network,
+            "no guardada: respuesta parcial",
+        ),
+        (
+            SaveOutcome::NotStored(NotStoredReason::NotModified),
+            Source::Network,
+            "no guardada: el servidor no envió los datos",
+        ),
+    ] {
+        let row = row_text(Mode::Refresh, source, save);
+        assert!(shows(&row, label), "{save:?}:\n{row}");
+        let detail = detail_text(Mode::Refresh, source, save);
+        assert!(shows(&detail, label), "{save:?}:\n{detail}");
+    }
+}
+
+#[test]
+fn the_row_and_the_detail_say_that_an_endpoint_was_not_marked() {
+    let (mode, save) = (Mode::Selective, SaveOutcome::NotMarked);
+    assert!(row_text(mode, Source::Network, save).contains("sin marcar: al servidor"));
+    assert!(detail_text(mode, Source::Network, save).contains("sin marcar: al servidor"));
+}

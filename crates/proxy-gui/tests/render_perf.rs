@@ -150,6 +150,7 @@ fn open_compressed() -> Duration {
             recorded_at: Some("t1".into()),
             edited_at: None,
             url_warning: false,
+            refresh_failure: None,
         }),
         edited: None,
     };

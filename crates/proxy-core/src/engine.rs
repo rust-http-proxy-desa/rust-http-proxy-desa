@@ -17,14 +17,18 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use crate::api::{Emitter, Event, NotStoredReason, SaveOutcome, Source, TrafficEntry, WarningKind};
+use crate::endpoints::Endpoint;
 use crate::error::CoreError;
 use crate::headers;
 use crate::inspector::{Exchange, Inspector, Message};
 use crate::key::{sha256_hex, RequestKey};
 use crate::mode::Mode;
+use crate::refresh::{self, Decision};
 use crate::secrets;
 use crate::simulation::{Fault, Simulated, Simulation, Simulations, TargetRef};
-use crate::store::{Kind, RequestInfo, ResponseData, Store, StoredResponse, SCHEMA_VERSION};
+use crate::store::{
+    Kind, RefreshFailure, RequestInfo, ResponseData, Store, StoredResponse, SCHEMA_VERSION,
+};
 use crate::tls::LocalCa;
 use crate::trust::{Platform, Runner};
 use crate::upstream::{Upstream, UpstreamResponse};
@@ -268,6 +272,8 @@ pub(crate) async fn handle_traced(shared: &Shared, request: ProxyRequest) -> (Re
         key: key.to_string(),
         body_sha256,
     };
+    // Looked up now, with the mode: a change does not touch this request.
+    let marked = mode == Mode::Selective && is_marked(shared, &request);
     let mut pending = simulation.map(|simulation| Pending {
         shared,
         request: &request,
@@ -287,6 +293,7 @@ pub(crate) async fn handle_traced(shared: &Shared, request: ProxyRequest) -> (Re
             let (response, source, save) = resolve(
                 shared,
                 mode,
+                marked,
                 &request,
                 &key,
                 &meta.body_sha256,
@@ -296,7 +303,16 @@ pub(crate) async fn handle_traced(shared: &Shared, request: ProxyRequest) -> (Re
             (Reply::Respond(response), source, save)
         }
         // Nothing below this reaches the server or writes to the cache.
-        Some(fault) => not_recording(simulate_fault(shared, mode, &request.set, &key, fault).await),
+        Some(fault) => {
+            let (reply, source) = simulate_fault(shared, mode, &request.set, &key, fault).await;
+            let served = matches!(source, Source::Cache | Source::Override);
+            let save = if mode == Mode::Refresh && served {
+                SaveOutcome::ServedAfterFailure
+            } else {
+                SaveOutcome::NotRecording
+            };
+            (reply, source, save)
+        }
     };
     if let Some(pending) = pending.as_mut() {
         pending.finished = true;
@@ -340,9 +356,9 @@ async fn simulate_fault(
         }
         Fault::NoNetwork => {}
     }
-    // To the proxy this is a failed network, so the fallback mode does what it
-    // does with a real one.
-    if mode == Mode::CacheFallback {
+    // To the proxy this is a failed network, so the modes that fall back on the
+    // cache do what they do with a real one.
+    if matches!(mode, Mode::CacheFallback | Mode::Refresh) {
         if let Some((response, source)) = served_from_cache(shared, set, key) {
             return (Reply::Respond(response), source);
         }
@@ -434,6 +450,7 @@ impl Drop for Pending<'_> {
 async fn resolve(
     shared: &Shared,
     mode: Mode,
+    marked: bool,
     request: &ProxyRequest,
     key: &RequestKey,
     body_sha256: &str,
@@ -443,7 +460,30 @@ async fn resolve(
         Mode::Record => record(shared, request, key, body_sha256, url_warning).await,
         Mode::ReplayOnly => not_recording(replay(shared, &request.set, key)),
         Mode::CacheFallback => not_recording(fallback(shared, request, key).await),
+        Mode::Refresh => refresh(shared, request, key, body_sha256, url_warning).await,
+        Mode::Selective if marked => record(shared, request, key, body_sha256, url_warning).await,
+        Mode::Selective => {
+            let (response, source) = forward(shared, request).await;
+            (response, source, SaveOutcome::NotMarked)
+        }
         Mode::Passthrough => not_recording(forward(shared, request).await),
+    }
+}
+
+/// Whether the endpoint of the request is marked in its set. Marks that cannot
+/// be read are reported and count as none.
+fn is_marked(shared: &Shared, request: &ProxyRequest) -> bool {
+    let Some(endpoint) = Endpoint::of(request.method.as_str(), &request.url) else {
+        return false;
+    };
+    match shared.store.read_endpoints(&request.set) {
+        Ok(endpoints) => endpoints.contains(&endpoint),
+        Err(e) => {
+            shared
+                .emitter
+                .warn(WarningKind::CorruptEndpoints, e.to_string());
+            false
+        }
     }
 }
 
@@ -554,46 +594,156 @@ async fn record(
     // the identity of the request (method, URL, body hash) and the permitted
     // headers of the response, never a credential (constitution, principle II).
     let save = if upstream.body.len() > shared.max_body_bytes {
-        shared.emitter.warn(
-            WarningKind::BodyTooLarge,
-            format!(
-                "response of {} is larger than the limit and was not stored",
-                request.url
-            ),
-        );
+        warn_too_large(shared, request);
         SaveOutcome::NotStored(NotStoredReason::TooLarge)
-    } else if let Err(e) = store_response(shared, request, key, body_sha256, &upstream, url_warning)
-    {
-        shared.emitter.warn(
-            WarningKind::CommandFailed,
-            format!("could not store response: {e}"),
-        );
-        SaveOutcome::NotStored(NotStoredReason::WriteFailed)
     } else {
-        if url_warning {
-            let names = secrets::secret_parameter_names(&request.url).join(", ");
-            shared.emitter.warn(
-                WarningKind::UrlLooksSecret,
-                format!(
-                    "{} was stored with parameters that look like secrets: {names}",
-                    request.url
-                ),
-            );
+        let stored = stored_response(request, key, body_sha256, &upstream, url_warning);
+        match shared.store.write(&request.set, Kind::Recorded, &stored) {
+            Ok(()) => {
+                warn_secret_address(shared, request, url_warning);
+                SaveOutcome::Stored
+            }
+            Err(e) => write_failed(shared, &e),
         }
-        SaveOutcome::Stored
     };
     (from_upstream(upstream), Source::Network, save)
 }
 
-fn store_response(
+/// The network first; what it answers keeps the recording up to date
+/// (specs/010-refresh-cache-mode). Edits are never read or written here but to
+/// serve them when the network fails.
+async fn refresh(
+    shared: &Shared,
+    request: &ProxyRequest,
+    key: &RequestKey,
+    body_sha256: &str,
+    url_warning: bool,
+) -> (ProxyResponse, Source, SaveOutcome) {
+    let upstream = match send_upstream(shared, request).await {
+        Ok(response) => response,
+        Err(error) => {
+            return match served_from_cache(shared, &request.set, key) {
+                Some((response, source)) => (response, source, SaveOutcome::ServedAfterFailure),
+                None => {
+                    let (response, source) = network_error(shared, request, &error);
+                    let save = SaveOutcome::NotStored(NotStoredReason::NoResponse);
+                    (response, source, save)
+                }
+            };
+        }
+    };
+    let save = keep_up_to_date(shared, request, key, body_sha256, &upstream, url_warning);
+    (from_upstream(upstream), Source::Network, save)
+}
+
+/// Records, replaces or leaves alone the recording, as the answer calls for.
+fn keep_up_to_date(
     shared: &Shared,
     request: &ProxyRequest,
     key: &RequestKey,
     body_sha256: &str,
     upstream: &UpstreamResponse,
     url_warning: bool,
-) -> Result<(), CoreError> {
-    let stored = StoredResponse {
+) -> SaveOutcome {
+    let result = shared.store.update(&request.set, key, |current| {
+        let current = current.unwrap_or_else(|e| {
+            shared
+                .emitter
+                .warn(WarningKind::CorruptEntry, e.to_string());
+            None
+        });
+        let decision = refresh::decide(upstream.status, current.as_ref());
+        match decision {
+            Decision::Store | Decision::Replace => {
+                if upstream.body.len() > shared.max_body_bytes {
+                    return (None, SaveOutcome::NotStored(NotStoredReason::TooLarge));
+                }
+                let stored = stored_response(request, key, body_sha256, upstream, url_warning);
+                let save = if decision == Decision::Store {
+                    SaveOutcome::Stored
+                } else {
+                    SaveOutcome::Updated
+                };
+                (Some(stored), save)
+            }
+            // Only the mark changes: not the content nor its date.
+            Decision::Keep => {
+                let marked = current.map(|stored| StoredResponse {
+                    refresh_failure: Some(RefreshFailure {
+                        status: upstream.status,
+                        at: now(),
+                    }),
+                    ..stored
+                });
+                (marked, SaveOutcome::KeptAfterError)
+            }
+            Decision::NotModified => {
+                let unmarked = current
+                    .filter(|stored| stored.refresh_failure.is_some())
+                    .map(|stored| StoredResponse {
+                        refresh_failure: None,
+                        ..stored
+                    });
+                (unmarked, SaveOutcome::NotModified)
+            }
+            Decision::Skip(reason) => (None, SaveOutcome::NotStored(reason)),
+        }
+    });
+    match result {
+        Ok(save) => {
+            match save {
+                SaveOutcome::NotStored(NotStoredReason::TooLarge) => {
+                    warn_too_large(shared, request);
+                }
+                // Said once, not on every refresh.
+                SaveOutcome::Stored => warn_secret_address(shared, request, url_warning),
+                _ => {}
+            }
+            save
+        }
+        Err(e) => write_failed(shared, &e),
+    }
+}
+
+fn warn_too_large(shared: &Shared, request: &ProxyRequest) {
+    shared.emitter.warn(
+        WarningKind::BodyTooLarge,
+        format!(
+            "response of {} is larger than the limit and was not stored",
+            request.url
+        ),
+    );
+}
+
+fn warn_secret_address(shared: &Shared, request: &ProxyRequest, url_warning: bool) {
+    if url_warning {
+        let names = secrets::secret_parameter_names(&request.url).join(", ");
+        shared.emitter.warn(
+            WarningKind::UrlLooksSecret,
+            format!(
+                "{} was stored with parameters that look like secrets: {names}",
+                request.url
+            ),
+        );
+    }
+}
+
+fn write_failed(shared: &Shared, error: &CoreError) -> SaveOutcome {
+    shared.emitter.warn(
+        WarningKind::CommandFailed,
+        format!("could not store response: {error}"),
+    );
+    SaveOutcome::NotStored(NotStoredReason::WriteFailed)
+}
+
+fn stored_response(
+    request: &ProxyRequest,
+    key: &RequestKey,
+    body_sha256: &str,
+    upstream: &UpstreamResponse,
+    url_warning: bool,
+) -> StoredResponse {
+    StoredResponse {
         schema_version: SCHEMA_VERSION,
         key: key.to_string(),
         request: RequestInfo {
@@ -609,8 +759,8 @@ fn store_response(
         recorded_at: Some(now()),
         edited_at: None,
         url_warning,
-    };
-    shared.store.write(&request.set, Kind::Recorded, &stored)
+        refresh_failure: None,
+    }
 }
 
 /// Looks the request up in the active set: an edit wins over the recording.

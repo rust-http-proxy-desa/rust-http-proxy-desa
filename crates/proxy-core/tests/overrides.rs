@@ -329,3 +329,35 @@ async fn a_new_status_keeps_the_compressed_body_readable() {
         .unwrap();
     assert_eq!(text, common::COMPRESSED_JSON);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_a_marked_recording_does_not_carry_the_mark() {
+    let upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Refresh);
+    proxy
+        .client()
+        .get(upstream.url("/dynamic"))
+        .send()
+        .await
+        .unwrap();
+    upstream.set_dynamic(500, &[], b"broken");
+    proxy
+        .client()
+        .get(upstream.url("/dynamic"))
+        .send()
+        .await
+        .unwrap();
+    proxy.handle.send(Command::ListResponses).unwrap();
+    let Event::ResponsesListed(list) = proxy.wait_for(
+        |e| matches!(e, Event::ResponsesListed(l) if l.iter().any(|r| r.refresh_failure.is_some())),
+    ) else {
+        unreachable!()
+    };
+    let recorded = detail(&proxy, &list[0].key).0.expect("recorded");
+    assert!(recorded.refresh_failure.is_some());
+
+    save(&proxy, &edited_copy(&recorded, "mine"));
+    let (recorded, edited) = detail(&proxy, &list[0].key);
+    assert_eq!(edited.expect("edited").refresh_failure, None);
+    assert!(recorded.expect("recorded").refresh_failure.is_some());
+}

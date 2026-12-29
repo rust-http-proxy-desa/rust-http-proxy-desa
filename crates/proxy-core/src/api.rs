@@ -4,12 +4,13 @@
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 
+use crate::endpoints::Endpoint;
 use crate::inspector::Exchange;
 use crate::location::Plan;
 use crate::mode::Mode;
 use crate::resend::{ResendError, ResendRequest};
 use crate::simulation::{Simulated, Simulation, SimulationError};
-use crate::store::{ClearReport, StoredResponse};
+use crate::store::{ClearReport, RefreshFailure, StoredResponse};
 use crate::targets::{Target, TargetError};
 use crate::trust::{TrustAction, TrustOutcome, TrustState};
 
@@ -41,11 +42,23 @@ impl Source {
 pub enum SaveOutcome {
     /// Nothing to store: the mode does not record, or the proxy answered by itself.
     NotRecording,
-    /// Record mode: the server answered and the response was stored now.
+    /// The server answered and the response was stored now.
     Stored,
     /// Record mode: an edit or a recording answered; the network was not used.
     AlreadyStored,
-    /// Record mode: nothing was stored.
+    /// Refresh mode: the response replaced the recording.
+    Updated,
+    /// Refresh mode: the server answered with an error and the good recording
+    /// was kept.
+    KeptAfterError,
+    /// Refresh mode: `304`, the recording is still what the server has.
+    NotModified,
+    /// Refresh mode: the network failed and an edit or the recording answered.
+    ServedAfterFailure,
+    /// Selective mode: the endpoint is not marked, so the request went to the
+    /// server and the cache was not touched.
+    NotMarked,
+    /// Nothing was stored.
     NotStored(NotStoredReason),
 }
 
@@ -58,6 +71,10 @@ pub enum NotStoredReason {
     WriteFailed,
     /// The server did not answer, so there was nothing to store.
     NoResponse,
+    /// `206`: only a piece of the response.
+    Partial,
+    /// `304` with no recording: the server did not send the data.
+    NotModified,
 }
 
 /// One processed request, as shown in the traffic list.
@@ -88,6 +105,8 @@ pub struct ResponseSummary {
     pub has_override: bool,
     pub url_warning: bool,
     pub recorded_at: Option<String>,
+    /// The mark of the recording, also when an edit is shown.
+    pub refresh_failure: Option<RefreshFailure>,
 }
 
 /// Commands sent by a client to the core.
@@ -132,6 +151,15 @@ pub enum Command {
     RemoveCaTrust,
     /// Lists the targets of the active set.
     ListTargets,
+    /// Lists the marked endpoints of the active set.
+    ListEndpoints,
+    /// Marks or unmarks an endpoint in the active set.
+    SetEndpoint {
+        endpoint: Endpoint,
+        marked: bool,
+    },
+    /// Unmarks every endpoint of the active set.
+    ClearEndpoints,
     /// Adds a target (`original_prefix: None`) or replaces the one whose prefix
     /// is `original_prefix`, which may also change its prefix.
     SaveTarget {
@@ -179,6 +207,8 @@ pub enum WarningKind {
     CommandFailed,
     /// `targets.json` of the active set is unreadable or breaks the rules.
     CorruptTargets,
+    /// `endpoints.json` of the active set is unreadable or breaks the rules.
+    CorruptEndpoints,
     /// A target with certificate verification on reached a server whose
     /// certificate is not trusted.
     UpstreamCertificateRejected,
@@ -235,6 +265,11 @@ pub enum Event {
     CaTrustOutcome {
         action: TrustAction,
         outcome: TrustOutcome,
+    },
+    /// Marked endpoints of `set` (the active one), sorted.
+    EndpointsListed {
+        set: String,
+        endpoints: Vec<Endpoint>,
     },
     /// Targets of `set` (the active one), sorted by prefix.
     TargetsListed {

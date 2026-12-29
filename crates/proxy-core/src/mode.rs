@@ -12,16 +12,23 @@ pub enum Mode {
     ReplayOnly,
     /// Try the network first; serve from the cache if the network fails.
     CacheFallback,
+    /// Try the network first and keep the recording up to date with what it
+    /// answers; serve from the cache if the network fails.
+    Refresh,
+    /// Marked endpoints behave as in `Record`; the rest as in `Passthrough`.
+    Selective,
     /// Forward untouched; never read or write the cache.
     Passthrough,
 }
 
 impl Mode {
     /// All modes, in display order.
-    pub const ALL: [Mode; 4] = [
+    pub const ALL: [Mode; 6] = [
         Mode::Record,
         Mode::ReplayOnly,
         Mode::CacheFallback,
+        Mode::Refresh,
+        Mode::Selective,
         Mode::Passthrough,
     ];
 
@@ -31,6 +38,8 @@ impl Mode {
             Mode::Record => "record",
             Mode::ReplayOnly => "replay",
             Mode::CacheFallback => "fallback",
+            Mode::Refresh => "refresh",
+            Mode::Selective => "selective",
             Mode::Passthrough => "passthrough",
         }
     }
@@ -50,7 +59,9 @@ impl FromStr for Mode {
             .into_iter()
             .find(|m| m.as_str() == s)
             .ok_or_else(|| {
-                format!("unknown mode `{s}` (use record, replay, fallback or passthrough)")
+                format!(
+                    "unknown mode `{s}` (use record, replay, fallback, refresh, selective or passthrough)"
+                )
             })
     }
 }

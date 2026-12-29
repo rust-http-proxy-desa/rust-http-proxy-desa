@@ -1,5 +1,6 @@
 //! JSON-file cache organised in named sets (see contracts/cache-format.md).
 
+pub mod endpoints;
 pub mod response;
 pub mod sets;
 pub mod targets;
@@ -7,9 +8,11 @@ pub mod targets;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{RwLock, RwLockReadGuard};
+use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
-pub use response::{BodyEncoding, RequestInfo, ResponseData, StoredResponse, SCHEMA_VERSION};
+pub use response::{
+    BodyEncoding, RefreshFailure, RequestInfo, ResponseData, StoredResponse, SCHEMA_VERSION,
+};
 use sets::{open_active, set_exists};
 
 use crate::error::{CoreError, Result};
@@ -21,6 +24,8 @@ pub(crate) const RESPONSES_DIR: &str = "responses";
 pub(crate) const OVERRIDES_DIR: &str = "overrides";
 /// Name of the set created when none exists.
 pub const DEFAULT_SET: &str = "default";
+/// How many locks the keys are spread over.
+const KEY_LOCKS: usize = 64;
 
 /// Which of the two files of a request is meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +52,9 @@ pub struct Store {
     /// change of folder never catches one half way.
     root: RwLock<PathBuf>,
     active: RwLock<String>,
+    /// One writer at a time per key: the temporary file of an atomic write is
+    /// named after it, and an update must see what it replaces.
+    keys: [Mutex<()>; KEY_LOCKS],
 }
 
 /// Writes `bytes` to `path` atomically: temporary file + `rename`.
@@ -79,7 +87,19 @@ impl Store {
         Ok(Self {
             root: RwLock::new(root),
             active: RwLock::new(active),
+            keys: std::array::from_fn(|_| Mutex::new(())),
         })
+    }
+
+    /// Taken after the lock of the root, never before.
+    fn lock_key(&self, key: &str) -> MutexGuard<'_, ()> {
+        let index = key
+            .get(..2)
+            .and_then(|hex| usize::from_str_radix(hex, 16).ok())
+            .unwrap_or(0);
+        self.keys[index % KEY_LOCKS]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// The lock is not reentrant: an operation that holds it calls no other
@@ -133,22 +153,35 @@ impl Store {
 
     /// Writes a validated entry atomically.
     pub fn write(&self, set: &str, kind: Kind, entry: &StoredResponse) -> Result<()> {
+        let root = self.lock_root();
+        let _key = self.lock_key(&entry.key);
+        Self::write_at(&root, set, kind, entry)
+    }
+
+    fn write_at(root: &Path, set: &str, kind: Kind, entry: &StoredResponse) -> Result<()> {
         entry.validate()?;
         let key = RequestKey::parse(&entry.key)
             .ok_or_else(|| CoreError::InvalidResponse("bad key".to_string()))?;
         let json = serde_json::to_vec_pretty(entry)?;
-        let root = self.lock_root();
-        if !set_exists(&root, set) {
+        if !set_exists(root, set) {
             return Err(CoreError::SetNotFound(set.to_string()));
         }
-        write_atomic(&Self::entry_path(&root, set, kind, &key), &json)
+        write_atomic(&Self::entry_path(root, set, kind, &key), &json)
     }
 
     /// Reads an entry. A missing file is `Ok(None)`; an unreadable or invalid
     /// one is `Err(CoreError::Corrupt)` so the caller can warn and go on.
     pub fn read(&self, set: &str, kind: Kind, key: &RequestKey) -> Result<Option<StoredResponse>> {
-        let root = self.lock_root();
-        let path = Self::entry_path(&root, set, kind, key);
+        Self::read_at(&self.lock_root(), set, kind, key)
+    }
+
+    fn read_at(
+        root: &Path,
+        set: &str,
+        kind: Kind,
+        key: &RequestKey,
+    ) -> Result<Option<StoredResponse>> {
+        let path = Self::entry_path(root, set, kind, key);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -172,9 +205,31 @@ impl Store {
         Ok(Some(entry))
     }
 
+    /// Reads the recording of `key` and writes what `change` returns, if
+    /// anything, with no other writer of that key in between. `change` must
+    /// not call the store.
+    pub fn update<T>(
+        &self,
+        set: &str,
+        key: &RequestKey,
+        change: impl FnOnce(Result<Option<StoredResponse>>) -> (Option<StoredResponse>, T),
+    ) -> Result<T> {
+        let root = self.lock_root();
+        let _key = self.lock_key(key.as_str());
+        if !set_exists(&root, set) {
+            return Err(CoreError::SetNotFound(set.to_string()));
+        }
+        let (entry, result) = change(Self::read_at(&root, set, Kind::Recorded, key));
+        if let Some(entry) = entry {
+            Self::write_at(&root, set, Kind::Recorded, &entry)?;
+        }
+        Ok(result)
+    }
+
     /// Deletes an entry; returns whether it existed.
     pub fn delete(&self, set: &str, kind: Kind, key: &RequestKey) -> Result<bool> {
         let root = self.lock_root();
+        let _key = self.lock_key(key.as_str());
         match fs::remove_file(Self::entry_path(&root, set, kind, key)) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -222,6 +277,7 @@ impl Store {
         let mut reason = None;
         for (key, path) in files {
             all.insert(key.clone());
+            let _key = self.lock_key(&key);
             match fs::remove_file(path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

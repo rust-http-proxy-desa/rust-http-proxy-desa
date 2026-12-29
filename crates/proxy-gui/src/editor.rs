@@ -21,6 +21,8 @@ pub struct EditorState {
     pub error: Option<String>,
     base: Option<StoredResponse>,
     stamp: Option<(String, Option<String>, Option<String>)>,
+    /// The key whose recording traffic is refreshing under the editor.
+    refreshing: Option<String>,
     /// The texts as they were shown, to know whether they changed.
     initial: Initial,
     /// The stored bytes, compressed if they were; `None` if unreadable.
@@ -107,8 +109,25 @@ impl EditorState {
         if self.stamp.as_ref() == Some(&stamp) {
             return;
         }
+        // A recording refreshed by traffic must not wipe what is being typed.
+        // The old stamp stays, so it is loaded once the user saves or reverts.
+        let only_recorded_changed = self
+            .stamp
+            .as_ref()
+            .is_some_and(|old| old.0 == stamp.0 && old.1 == stamp.1);
+        if only_recorded_changed && self.refreshing.as_ref() == Some(&detail.key) && self.is_dirty()
+        {
+            return;
+        }
         self.load(entry);
         self.stamp = Some(stamp);
+        self.refreshing = None;
+    }
+
+    /// Says that a newer recording of `key` is on its way because of
+    /// traffic, not because of something the user did.
+    pub fn expect_refresh(&mut self, key: &str) {
+        self.refreshing = Some(key.to_string());
     }
 
     fn load(&mut self, entry: &StoredResponse) {

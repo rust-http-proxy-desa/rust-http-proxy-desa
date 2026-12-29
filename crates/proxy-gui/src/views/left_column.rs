@@ -3,6 +3,7 @@
 
 use eframe::egui;
 use proxy_core::api::Command;
+use proxy_core::Mode;
 
 use super::{responses, traffic};
 use crate::state::{AppState, Panel};
@@ -26,6 +27,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
         }
     });
     ui.add_space(4.0);
+    if state.mode == Mode::Selective && state.endpoints.is_empty() {
+        ui.label(
+            egui::RichText::new("No hay end-points marcados: todo va al servidor.")
+                .small()
+                .color(theme::WARNING),
+        );
+    }
     match state.panel {
         Panel::Traffic => traffic::show(ui, state),
         Panel::Responses => responses::show_list(ui, state),

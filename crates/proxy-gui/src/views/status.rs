@@ -25,7 +25,7 @@ pub fn show_bar(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                 let address = app_address(port);
                 ui.label("Usa en tu app:");
                 ui.label(egui::RichText::new(&address).monospace().strong());
-                if ui.small_button("Copiar").clicked() {
+                if ui.button("Copiar").clicked() {
                     ui.ctx().copy_text(address);
                 }
             }

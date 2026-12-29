@@ -59,7 +59,7 @@ struct RunArgs {
     /// TCP port to listen on (always on 127.0.0.1)
     #[arg(long, default_value_t = proxy_core::config::DEFAULT_PORT)]
     port: u16,
-    /// record | replay | fallback | passthrough
+    /// record | replay | fallback | refresh | selective | passthrough
     #[arg(long, default_value = "passthrough")]
     mode: Mode,
     /// Set to activate (created if missing)
@@ -221,6 +221,7 @@ fn print_event(event: &Event) {
                 WarningKind::CorruptEntry => "corrupt entry",
                 WarningKind::CommandFailed => "command failed",
                 WarningKind::CorruptTargets => "corrupt targets file",
+                WarningKind::CorruptEndpoints => "corrupt endpoints file",
                 WarningKind::UpstreamCertificateRejected => "server certificate not trusted",
             };
             eprintln!("warning ({label}): {message}");

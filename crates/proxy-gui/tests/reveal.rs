@@ -25,6 +25,7 @@ fn all() -> Vec<ResponseSummary> {
                 has_override: false,
                 url_warning: false,
                 recorded_at: None,
+                refresh_failure: None,
             })
         })
         .collect()

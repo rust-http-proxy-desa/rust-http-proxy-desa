@@ -15,6 +15,7 @@ fn write(path: &Path, text: &str) {
 fn source(root: &Path) {
     write(&root.join("state.json"), r#"{"active_set":"team"}"#);
     write(&root.join("sets/team/targets.json"), "targets");
+    write(&root.join("sets/team/endpoints.json"), "marks");
     write(
         &root.join(format!("sets/team/responses/{KEY}.json")),
         "damaged {",

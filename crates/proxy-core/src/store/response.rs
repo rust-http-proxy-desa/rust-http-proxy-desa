@@ -64,6 +64,16 @@ impl ResponseData {
     }
 }
 
+/// The last attempt to refresh a good recording got an error from the server.
+/// It never holds anything of that answer but its status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshFailure {
+    /// Status of the error (400-599).
+    pub status: u16,
+    /// When it happened, RFC 3339 in UTC.
+    pub at: String,
+}
+
 /// A recorded response, or an edited one when `edited_at` is set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredResponse {
@@ -77,6 +87,9 @@ pub struct StoredResponse {
     pub edited_at: Option<String>,
     #[serde(default)]
     pub url_warning: bool,
+    /// Only on recordings; absent from the file when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_failure: Option<RefreshFailure>,
 }
 
 impl StoredResponse {

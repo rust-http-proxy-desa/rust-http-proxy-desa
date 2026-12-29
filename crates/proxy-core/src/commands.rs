@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::api::{Command, Event, ResponseSummary, WarningKind};
+use crate::endpoints::Endpoint;
 use crate::engine::{self, Shared};
 use crate::error::CoreError;
 use crate::key::RequestKey;
@@ -58,6 +59,7 @@ fn summarize(
         has_override: edited.is_some(),
         url_warning: entry.url_warning,
         recorded_at: recorded.as_ref().and_then(|r| r.recorded_at.clone()),
+        refresh_failure: recorded.as_ref().and_then(|r| r.refresh_failure.clone()),
     }))
 }
 
@@ -132,6 +134,8 @@ fn save_override(shared: &Shared, key: &str, response: StoredResponse) {
     }
     let mut edit = response;
     edit.recorded_at = None;
+    // The mark is about the recording, which the editor may have copied.
+    edit.refresh_failure = None;
     edit.edited_at = Some(engine::now());
     if let Err(e) = edit.validate() {
         return reject(shared, key, e.to_string());
@@ -144,6 +148,55 @@ fn save_override(shared: &Shared, key: &str, response: StoredResponse) {
         }
         Err(e) => reject(shared, key, e.to_string()),
     }
+}
+
+/// Emits the marked endpoints of the active set. An unreadable file is
+/// reported and shown as empty, the same way the proxy treats it.
+fn emit_endpoints(shared: &Shared) {
+    let set = shared.store.active_set();
+    let endpoints = shared.store.read_endpoints(&set).unwrap_or_else(|e| {
+        endpoints_failed(shared, &e);
+        Vec::new()
+    });
+    shared
+        .emitter
+        .emit(Event::EndpointsListed { set, endpoints });
+}
+
+fn endpoints_failed(shared: &Shared, error: &CoreError) {
+    let kind = match error {
+        CoreError::Corrupt { .. } => WarningKind::CorruptEndpoints,
+        _ => WarningKind::CommandFailed,
+    };
+    shared.emitter.warn(kind, error.to_string());
+}
+
+/// Rewrites the marks of the active set and lists them.
+fn change_endpoints(shared: &Shared, change: impl FnOnce(&mut Vec<Endpoint>)) {
+    let set = shared.store.active_set();
+    let written = shared.store.read_endpoints(&set).and_then(|mut list| {
+        change(&mut list);
+        shared.store.write_endpoints(&set, &list)
+    });
+    match written {
+        Ok(()) => emit_endpoints(shared),
+        Err(e) => endpoints_failed(shared, &e),
+    }
+}
+
+fn set_endpoint(shared: &Shared, endpoint: &Endpoint, marked: bool) {
+    let Some(endpoint) = endpoint.normalized() else {
+        shared
+            .emitter
+            .warn(WarningKind::CommandFailed, "invalid endpoint".to_string());
+        return;
+    };
+    change_endpoints(shared, |list| {
+        list.retain(|other| *other != endpoint);
+        if marked {
+            list.push(endpoint);
+        }
+    });
 }
 
 /// Emits the targets of the active set. An unreadable file is reported and
@@ -357,6 +410,7 @@ fn change_data_dir(shared: &Shared, path: PathBuf, confirmed: Plan) {
                     shared.simulations.clear();
                 }
                 shared.emitter.emit(Event::DataDirChanged);
+                emit_endpoints(shared);
                 emit_data_dir(shared);
                 emit_sets(shared);
                 emit_responses(shared);
@@ -452,6 +506,9 @@ pub(crate) fn handle_command(shared: &Arc<Shared>, command: Command) {
         Command::RemoveCaTrust => trust_action(shared, TrustAction::Remove, trust::remove),
         Command::Resend(request) => resend::start(shared, *request),
         Command::ListTargets => emit_targets(shared),
+        Command::ListEndpoints => emit_endpoints(shared),
+        Command::SetEndpoint { endpoint, marked } => set_endpoint(shared, &endpoint, marked),
+        Command::ClearEndpoints => change_endpoints(shared, Vec::clear),
         Command::SaveTarget {
             original_prefix,
             target,

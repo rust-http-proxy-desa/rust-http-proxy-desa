@@ -40,6 +40,39 @@ fn an_unknown_mode_is_a_usage_error() {
     let (code, _, stderr) = output(&["run", "--mode", "nope"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("unknown mode"), "{stderr}");
+    assert!(stderr.contains("refresh"), "{stderr}");
+}
+
+#[test]
+fn the_refresh_mode_can_be_started_and_is_in_the_help() {
+    let (code, stdout, _) = output(&["run", "--help"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("refresh"), "{stdout}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = cli()
+        .args([
+            "--data-dir",
+            dir.path().to_str().unwrap(),
+            "--config-dir",
+            dir.path().join("config").to_str().unwrap(),
+            "run",
+            "--port",
+            "0",
+            "--mode",
+            "refresh",
+        ])
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(line.contains("mode: refresh"), "{line}");
 }
 
 #[test]
@@ -380,4 +413,38 @@ fn a_missing_data_folder_is_warned_about_and_the_default_is_used() {
     );
     assert!(default.is_dir());
     assert!(!gone.exists());
+}
+
+#[test]
+fn the_selective_mode_can_be_started_and_is_in_the_help() {
+    let (code, stdout, _) = output(&["run", "--help"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("selective"), "{stdout}");
+    let (_, _, stderr) = output(&["run", "--mode", "nope"]);
+    assert!(stderr.contains("selective"), "{stderr}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = cli()
+        .args([
+            "--data-dir",
+            dir.path().to_str().unwrap(),
+            "--config-dir",
+            dir.path().join("config").to_str().unwrap(),
+            "run",
+            "--port",
+            "0",
+            "--mode",
+            "selective",
+        ])
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(line.contains("mode: selective"), "{line}");
 }

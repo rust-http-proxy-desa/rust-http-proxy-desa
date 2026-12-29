@@ -162,3 +162,38 @@ async fn a_saved_target_is_effective_for_the_next_request_in_under_a_second() {
         "save + first request took {elapsed:?} (SC-003)"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keeping_the_recording_up_to_date_adds_little() {
+    let upstream = spawn_upstream().await;
+    let proxy = TestProxy::start(Mode::Passthrough);
+    let client = proxy.client();
+    let url = upstream.url("/big?n=100000");
+    let worst = |client: reqwest::Client, url: String| async move {
+        // Warm the connection, then measure a batch.
+        client
+            .get(&url)
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let mut worst = Duration::ZERO;
+        for _ in 0..20 {
+            let start = Instant::now();
+            let body = client.get(&url).send().await.unwrap().bytes().await;
+            worst = worst.max(start.elapsed());
+            assert_eq!(body.unwrap().len(), 100_000);
+        }
+        worst
+    };
+    let passthrough = worst(client.clone(), url.clone()).await;
+    proxy.set_mode(Mode::Refresh);
+    // The warm-up records, so every measured request replaces the copy.
+    let refresh = worst(client, url).await;
+    assert!(
+        refresh < passthrough + Duration::from_millis(100),
+        "refresh took {refresh:?}, passthrough {passthrough:?} (SC-007)"
+    );
+}

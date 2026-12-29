@@ -38,6 +38,7 @@ fn summary(key: &str) -> ResponseSummary {
         has_override: false,
         url_warning: false,
         recorded_at: None,
+        refresh_failure: None,
     }
 }
 
@@ -57,6 +58,7 @@ fn starting_requests_sets_responses_targets_and_the_trust_state() {
             Command::ListSets,
             Command::ListResponses,
             Command::ListTargets,
+            Command::ListEndpoints,
             Command::CaTrustStatus
         ]
     ));
@@ -635,4 +637,81 @@ fn the_mark_of_a_resend_goes_when_its_entry_leaves_the_traffic() {
     assert!(state.resent.contains_key(&1), "still in the list");
     state.apply(Event::Traffic(numbered(MAX_TRAFFIC as u64 + 1)));
     assert!(!state.resent.contains_key(&1), "its entry is gone");
+}
+
+fn changed(save: SaveOutcome, key: &str) -> Event {
+    Event::Traffic(TrafficEntry {
+        save,
+        key: Some(key.to_string()),
+        ..traffic("http://a/x", Source::Network, 200, Mode::Refresh)
+    })
+}
+
+fn lists(commands: &[Command]) -> usize {
+    commands
+        .iter()
+        .filter(|c| matches!(c, Command::ListResponses))
+        .count()
+}
+
+#[test]
+fn every_change_of_what_is_stored_refreshes_the_list() {
+    for save in [
+        SaveOutcome::Stored,
+        SaveOutcome::Updated,
+        SaveOutcome::KeptAfterError,
+        SaveOutcome::NotModified,
+    ] {
+        let mut state = AppState::new(Mode::Refresh);
+        assert_eq!(lists(&state.apply(changed(save, KEY))), 1, "{save:?}");
+    }
+    for save in [
+        SaveOutcome::ServedAfterFailure,
+        SaveOutcome::NotStored(NotStoredReason::Partial),
+        SaveOutcome::NotStored(NotStoredReason::NotModified),
+    ] {
+        let mut state = AppState::new(Mode::Refresh);
+        assert_eq!(lists(&state.apply(changed(save, KEY))), 0, "{save:?}");
+    }
+}
+
+#[test]
+fn a_burst_of_traffic_asks_for_the_list_once_at_a_time() {
+    let mut state = AppState::new(Mode::Refresh);
+    let listed = || Event::ResponsesListed(Vec::new());
+    assert_eq!(lists(&state.apply(changed(SaveOutcome::Updated, KEY))), 1);
+    assert_eq!(lists(&state.apply(changed(SaveOutcome::Updated, KEY))), 0);
+    assert_eq!(lists(&state.apply(changed(SaveOutcome::Updated, KEY))), 0);
+    assert_eq!(lists(&state.apply(listed())), 1);
+    assert_eq!(lists(&state.apply(listed())), 0);
+
+    // A command that failed frees the wait.
+    assert_eq!(lists(&state.apply(changed(SaveOutcome::Updated, KEY))), 1);
+    state.apply(Event::Warning {
+        kind: WarningKind::CommandFailed,
+        message: "list responses".into(),
+    });
+    assert_eq!(lists(&state.apply(changed(SaveOutcome::Updated, KEY))), 1);
+}
+
+#[test]
+fn the_open_response_is_asked_for_again_when_it_changes() {
+    let asks = |commands: &[Command]| {
+        commands
+            .iter()
+            .any(|c| matches!(c, Command::GetResponse(k) if k == KEY))
+    };
+    let mut state = AppState::new(Mode::Refresh);
+    state.select(KEY);
+    assert!(asks(&state.apply(changed(SaveOutcome::Updated, KEY))));
+    assert_eq!(state.take_refreshed().as_deref(), Some(KEY));
+    assert_eq!(state.take_refreshed(), None);
+    assert!(!asks(
+        &state.apply(changed(SaveOutcome::Updated, &"b".repeat(64)))
+    ));
+
+    let mut state = open(7, Some(KEY));
+    assert!(asks(
+        &state.apply(changed(SaveOutcome::KeptAfterError, KEY))
+    ));
 }

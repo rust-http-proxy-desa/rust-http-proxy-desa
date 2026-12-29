@@ -23,6 +23,7 @@ fn stored(body: &[u8], recorded_at: &str) -> StoredResponse {
         recorded_at: Some(recorded_at.into()),
         edited_at: None,
         url_warning: false,
+        refresh_failure: None,
     }
 }
 
@@ -538,4 +539,53 @@ fn a_small_compressed_body_that_is_long_once_read_is_shown_whole() {
         "El cuerpo ocupa 600.0 KB: se muestra completo pero no se edita; se conserva tal cual.",
     );
     assert_eq!(editor.body, text);
+}
+
+#[test]
+fn a_newer_recording_reloads_an_untouched_editor() {
+    let mut editor = EditorState::default();
+    editor.sync(Some(&detail(Some(stored(b"one", "t1")), None)));
+    editor.sync(Some(&detail(Some(stored(b"two", "t2")), None)));
+    assert_eq!(editor.body, "two");
+}
+
+#[test]
+fn a_newer_recording_does_not_overwrite_what_is_being_typed() {
+    for change in [
+        (|e: &mut EditorState| e.status = "503".into()) as fn(&mut EditorState),
+        |e| e.headers = "x: 1".into(),
+        |e| e.body = "typing".into(),
+    ] {
+        let mut editor = EditorState::default();
+        editor.sync(Some(&detail(Some(stored(b"one", "t1")), None)));
+        change(&mut editor);
+        let typed = (
+            editor.status.clone(),
+            editor.headers.clone(),
+            editor.body.clone(),
+        );
+        let newer = detail(Some(stored(b"two", "t2")), None);
+        editor.expect_refresh(&newer.key);
+        editor.sync(Some(&newer));
+        assert_eq!(
+            (&editor.status, &editor.headers, &editor.body),
+            (&typed.0, &typed.1, &typed.2)
+        );
+        editor.revert();
+        editor.sync(Some(&newer));
+        assert_eq!(editor.body, "two");
+    }
+}
+
+#[test]
+fn another_edit_reloads_even_over_unsaved_changes() {
+    let mut editor = EditorState::default();
+    editor.sync(Some(&detail(Some(stored(b"one", "t1")), None)));
+    editor.body = "typing".into();
+    editor.expect_refresh(&"a".repeat(64));
+    let mut edited = stored(b"edited", "t1");
+    edited.recorded_at = None;
+    edited.edited_at = Some("t3".into());
+    editor.sync(Some(&detail(Some(stored(b"one", "t1")), Some(edited))));
+    assert_eq!(editor.body, "edited");
 }

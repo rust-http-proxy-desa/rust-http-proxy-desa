@@ -117,6 +117,9 @@ impl ProxyApp {
             }
         }
         self.send(follow_up);
+        if let Some(key) = self.state.take_refreshed() {
+            self.editor.expect_refresh(&key);
+        }
         self.editor.sync(self.state.detail.as_ref());
         self.sync_drafts();
     }

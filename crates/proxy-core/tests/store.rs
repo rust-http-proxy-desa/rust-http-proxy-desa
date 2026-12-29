@@ -20,6 +20,7 @@ fn entry(url: &str, body: &[u8]) -> StoredResponse {
         recorded_at: Some("2026-12-18T10:00:00Z".into()),
         edited_at: None,
         url_warning: false,
+        refresh_failure: None,
     }
 }
 

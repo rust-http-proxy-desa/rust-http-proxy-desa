@@ -4,6 +4,7 @@ use eframe::egui;
 use proxy_core::api::Command;
 
 use super::destination_header;
+use super::endpoints::mark_button;
 use crate::editor::EditorState;
 use crate::state::{AppState, Navigation};
 use crate::theme;
@@ -83,23 +84,39 @@ pub fn show_list(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                 .show(ui, |ui| {
                     for (route, response) in &group.items {
                         ui.horizontal(|ui| {
-                            let selected = state.selected.as_deref() == Some(response.key.as_str());
-                            let label = row_label(ui, response, route);
-                            let row = ui
-                                .selectable_label(selected, label)
-                                .on_hover_text(&response.url);
-                            if state.reveal.as_deref() == Some(response.key.as_str()) {
-                                row.scroll_to_me(Some(egui::Align::Center));
-                                revealed = true;
-                            }
-                            if row.clicked() {
-                                clicked = Some(response.key.clone());
-                            }
-                            if response.url_warning {
-                                ui.colored_label(theme::WARNING, "⚠").on_hover_text(
-                                    "La dirección guardada tiene parámetros que parecen secretos",
+                            // The mark keeps its place on the right; a long
+                            // route is cut to leave it room.
+                            let right = egui::Layout::right_to_left(egui::Align::Center);
+                            ui.with_layout(right, |ui| {
+                                mark_button(
+                                    ui,
+                                    state,
+                                    &response.method,
+                                    &response.url,
+                                    &mut commands,
                                 );
-                            }
+                                if response.url_warning {
+                                    ui.colored_label(theme::WARNING, "⚠").on_hover_text(
+                                        "La dirección guardada tiene parámetros que parecen secretos",
+                                    );
+                                }
+                                let left = egui::Layout::left_to_right(egui::Align::Center);
+                                ui.with_layout(left, |ui| {
+                                    let selected =
+                                        state.selected.as_deref() == Some(response.key.as_str());
+                                    let label = row_label(ui, response, route);
+                                    let row = ui
+                                        .add(egui::Button::selectable(selected, label).truncate())
+                                        .on_hover_text(&response.url);
+                                    if state.reveal.as_deref() == Some(response.key.as_str()) {
+                                        row.scroll_to_me(Some(egui::Align::Center));
+                                        revealed = true;
+                                    }
+                                    if row.clicked() {
+                                        clicked = Some(response.key.clone());
+                                    }
+                                });
+                            });
                         });
                     }
                 });
@@ -155,6 +172,10 @@ fn show_loaded(ui: &mut egui::Ui, state: &mut AppState, editor: &mut EditorState
     let url = entry.request.url.clone();
     let url_warning = entry.url_warning;
     let edited = detail.edited.is_some();
+    let failure = detail
+        .recorded
+        .as_ref()
+        .and_then(|r| r.refresh_failure.clone());
     ui.horizontal(|ui| {
         theme::chip(ui, &method);
         theme::badge(
@@ -167,6 +188,17 @@ fn show_loaded(ui: &mut egui::Ui, state: &mut AppState, editor: &mut EditorState
         }
     });
     ui.label(egui::RichText::new(&url).strong());
+    if let Some(failure) = failure {
+        ui.colored_label(
+            theme::WARNING,
+            format!(
+                "⚠ Puede estar desfasada: el último intento de actualizarla recibió un error {} \
+                 ({}).",
+                failure.status,
+                readable_date(&failure.at)
+            ),
+        );
+    }
     if url_warning {
         ui.colored_label(
             theme::WARNING,
@@ -212,5 +244,18 @@ fn row_label(
     if response.has_override {
         job.append("  [editada]", 0.0, format(theme::WARNING));
     }
+    if let Some(failure) = &response.refresh_failure {
+        let note = format!("  [falló: {}]", failure.status);
+        job.append(&note, 0.0, format(theme::WARNING));
+    }
     job
+}
+
+/// `2026-12-29T10:15:42Z` as `2026-12-29 10:15 UTC`; anything else as it is,
+/// since a file may have been edited by hand.
+fn readable_date(at: &str) -> String {
+    match (at.get(..10), at.get(10..11), at.get(11..16)) {
+        (Some(day), Some("T"), Some(time)) if at.ends_with('Z') => format!("{day} {time} UTC"),
+        _ => at.to_string(),
+    }
 }

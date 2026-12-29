@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use proxy_core::api::{
     Command, Event, ResponseSummary, SaveOutcome, Source, TrafficEntry, WarningKind,
 };
+use proxy_core::endpoints::Endpoint;
 use proxy_core::inspector::{BodyView, Exchange};
 use proxy_core::location::{Plan, Refusal};
 use proxy_core::resend::{ResendError, ResendRequest};
@@ -183,9 +184,23 @@ impl Panel {
     pub fn for_mode(mode: Mode) -> Panel {
         match mode {
             Mode::ReplayOnly => Panel::Responses,
-            Mode::Record | Mode::Passthrough | Mode::CacheFallback => Panel::Traffic,
+            Mode::Record
+            | Mode::Passthrough
+            | Mode::CacheFallback
+            | Mode::Refresh
+            | Mode::Selective => Panel::Traffic,
         }
     }
+}
+
+/// Whether a listing asked for because of traffic is on the way.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ListRefresh {
+    #[default]
+    Idle,
+    Asked,
+    /// Something changed after it was asked: ask again when it arrives.
+    AskedAgain,
 }
 
 /// Everything the views need to draw.
@@ -217,6 +232,8 @@ pub struct AppState {
     pub reveal: Option<String>,
     /// Targets of the active set.
     pub targets: Vec<Target>,
+    /// Marked endpoints of the active set.
+    pub endpoints: Vec<Endpoint>,
     /// What is simulated for the targets of the active set, by prefix.
     pub simulations: Vec<(String, Simulation)>,
     /// How many target lists were applied; the form uses it to know that a
@@ -242,6 +259,10 @@ pub struct AppState {
     pub resent: HashMap<u64, u64>,
     /// The entry the resend that is in flight was made from.
     pub pending_resend: Option<u64>,
+    /// The listing of stored responses that traffic is waiting for.
+    list_refresh: ListRefresh,
+    /// The open response that traffic has just changed.
+    refreshed: Option<String>,
     /// Where the public certificate lives; the snippets quote it.
     pub ca_cert_path: Option<PathBuf>,
     /// What the certificate card remembers about the trust in the system.
@@ -359,6 +380,7 @@ impl AppState {
             responses: Vec::new(),
             stored: StoreCount::default(),
             clear_dialog: None,
+            endpoints: Vec::new(),
             selected: None,
             detail: None,
             inspected: Inspected::Nothing,
@@ -378,6 +400,8 @@ impl AppState {
             draft_events: Vec::new(),
             resent: HashMap::new(),
             pending_resend: None,
+            list_refresh: ListRefresh::Idle,
+            refreshed: None,
             ca_cert_path: None,
             trust: TrustUi::new(Platform::current()),
             data: DataFolder::default(),
@@ -701,6 +725,7 @@ impl AppState {
                     Command::ListSets,
                     Command::ListResponses,
                     Command::ListTargets,
+                    Command::ListEndpoints,
                     Command::CaTrustStatus,
                 ]
             }
@@ -727,6 +752,8 @@ impl AppState {
                     self.targets.clear();
                     self.simulations.clear();
                     follow_up.push(Command::ListTargets);
+                    self.endpoints.clear();
+                    follow_up.push(Command::ListEndpoints);
                 }
                 follow_up
             }
@@ -737,7 +764,12 @@ impl AppState {
                         self.clear_selection();
                     }
                 }
-                Vec::new()
+                let waiting = std::mem::take(&mut self.list_refresh) == ListRefresh::AskedAgain;
+                if waiting {
+                    self.ask_for_the_list().into_iter().collect()
+                } else {
+                    Vec::new()
+                }
             }
             Event::StoreCounted {
                 set,
@@ -850,6 +882,12 @@ impl AppState {
                 self.push_message(severity, text);
                 Vec::new()
             }
+            Event::EndpointsListed { set, endpoints } => {
+                if set == self.active_set {
+                    self.endpoints = endpoints;
+                }
+                Vec::new()
+            }
             Event::TargetsListed { set, targets } => {
                 if set == self.active_set {
                     self.targets = targets;
@@ -885,6 +923,10 @@ impl AppState {
                 Vec::new()
             }
             Event::Warning { kind, message } => {
+                // The listing that was awaited may be what failed.
+                if kind == WarningKind::CommandFailed {
+                    self.list_refresh = ListRefresh::Idle;
+                }
                 self.apply_warning(kind, &message);
                 Vec::new()
             }
@@ -950,18 +992,54 @@ impl AppState {
             };
             self.push_message(Severity::Error, text);
         }
-        // Only a response stored just now changes the list; the core stores it
-        // before it emits the entry, so the list asked for now already has it.
-        let refresh = entry.save == SaveOutcome::Stored;
+        // Only these change what is stored; the core writes before it emits
+        // the entry, so what is asked for now already has it.
+        let changed = matches!(
+            entry.save,
+            SaveOutcome::Stored
+                | SaveOutcome::Updated
+                | SaveOutcome::KeptAfterError
+                | SaveOutcome::NotModified
+        );
+        let open = entry.key.as_deref().filter(|key| {
+            changed
+                && (self.selected.as_deref() == Some(*key) || self.inspected_key() == Some(*key))
+        });
+        if let Some(key) = open {
+            self.refreshed = Some(key.to_string());
+        }
+        let mut commands: Vec<Command> = open
+            .map(|key| Command::GetResponse(key.to_string()))
+            .into_iter()
+            .collect();
         self.traffic.push(entry);
         if self.traffic.len() > MAX_TRAFFIC {
             let gone = self.traffic.remove(0);
             self.resent.remove(&gone.id);
         }
-        if refresh {
-            vec![Command::ListResponses]
-        } else {
-            Vec::new()
+        if changed {
+            commands.extend(self.ask_for_the_list());
+        }
+        commands
+    }
+
+    /// The key of the open response that traffic changed since the last call.
+    pub fn take_refreshed(&mut self) -> Option<String> {
+        self.refreshed.take()
+    }
+
+    /// Listing reads every file of the set, so traffic has at most one listing
+    /// on the way and one waiting.
+    fn ask_for_the_list(&mut self) -> Option<Command> {
+        match self.list_refresh {
+            ListRefresh::Idle => {
+                self.list_refresh = ListRefresh::Asked;
+                Some(Command::ListResponses)
+            }
+            ListRefresh::Asked | ListRefresh::AskedAgain => {
+                self.list_refresh = ListRefresh::AskedAgain;
+                None
+            }
         }
     }
 
@@ -988,6 +1066,10 @@ impl AppState {
             WarningKind::CorruptTargets => (
                 Severity::Warning,
                 format!("Destinos dañados, se ignoran: {message}"),
+            ),
+            WarningKind::CorruptEndpoints => (
+                Severity::Warning,
+                format!("Marcas dañadas, se ignoran: {message}"),
             ),
             WarningKind::UpstreamCertificateRejected => (
                 Severity::Error,

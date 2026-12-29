@@ -150,6 +150,7 @@ fn what_the_core_reports_does_not_touch_the_drafts() {
         has_override: false,
         url_warning: false,
         recorded_at: None,
+        refresh_failure: None,
     }]));
     state.apply(Event::TargetsListed {
         set: "a".into(),

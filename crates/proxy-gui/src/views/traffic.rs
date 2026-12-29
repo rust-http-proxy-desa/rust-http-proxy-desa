@@ -3,6 +3,7 @@
 use eframe::egui;
 use proxy_core::api::Command;
 
+use super::endpoints::mark_button;
 use super::{destination_header, method_text, source_color, source_label, tone_color};
 use crate::saved_note::saved_note;
 use crate::simulation_form::describe;
@@ -31,6 +32,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
     ui.add_space(2.0);
     let open = state.inspected_id();
     let mut clicked = None;
+    let mut commands = Vec::new();
     egui::ScrollArea::vertical()
         .stick_to_bottom(true)
         .auto_shrink([false, false])
@@ -74,7 +76,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         let resent = state.resent.contains_key(&entry.id);
-                                        show_entry(ui, entry, route, resent);
+                                        show_entry(ui, state, entry, route, resent, &mut commands);
                                     });
                             })
                             .response
@@ -96,9 +98,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Vec<Command> {
     if clear {
         return state.navigate(Navigation::ClearTraffic);
     }
-    clicked
-        .map(|id| state.navigate(Navigation::Inspect(id)))
-        .unwrap_or_default()
+    if let Some(id) = clicked {
+        commands.extend(state.navigate(Navigation::Inspect(id)));
+    }
+    commands
 }
 
 /// The background of a row: the selection or the pointer, and on its left
@@ -138,7 +141,14 @@ fn paint_row(
 /// The two lines of one entry: the method and the route (its destination is
 /// the fold it sits in), then the status and where the answer came from. The
 /// whole address shows when the pointer rests on the route.
-fn show_entry(ui: &mut egui::Ui, entry: &proxy_core::api::TrafficEntry, route: &str, resent: bool) {
+fn show_entry(
+    ui: &mut egui::Ui,
+    state: &AppState,
+    entry: &proxy_core::api::TrafficEntry,
+    route: &str,
+    resent: bool,
+    commands: &mut Vec<Command>,
+) {
     let indent = ui
         .horizontal(|ui| {
             let method = ui.label(method_text(&entry.method));
@@ -159,6 +169,7 @@ fn show_entry(ui: &mut egui::Ui, entry: &proxy_core::api::TrafficEntry, route: &
                 .small()
                 .weak(),
         );
+        mark_button(ui, state, &entry.method, &entry.url, commands);
         if let Some(note) = saved_note(entry.mode, entry.source, entry.save) {
             ui.label(
                 egui::RichText::new(note.text)

@@ -25,6 +25,7 @@ fn summary(key: &str, method: &str, url: &str, status: u16) -> ResponseSummary {
         has_override: false,
         url_warning: false,
         recorded_at: None,
+        refresh_failure: None,
     }
 }
 
