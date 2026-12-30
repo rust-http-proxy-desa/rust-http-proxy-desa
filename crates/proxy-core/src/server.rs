@@ -249,7 +249,7 @@ fn finish(mut response: ProxyResponse, origin: Option<&LocalOrigin>) -> Response
     into_hyper(response)
 }
 
-fn into_hyper(response: ProxyResponse) -> Response<Full<Bytes>> {
+pub(crate) fn into_hyper(response: ProxyResponse) -> Response<Full<Bytes>> {
     let mut builder = Response::builder().status(response.status);
     for (name, value) in &response.headers {
         builder = builder.header(name, value);

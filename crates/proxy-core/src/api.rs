@@ -7,6 +7,7 @@ use std::sync::{mpsc, Arc};
 use crate::endpoints::Endpoint;
 use crate::inspector::Exchange;
 use crate::location::Plan;
+use crate::mock::{MockEndpoint, MockError, MockId, MockPortError};
 use crate::mode::Mode;
 use crate::resend::{ResendError, ResendRequest};
 use crate::simulation::{Simulated, Simulation, SimulationError};
@@ -194,6 +195,26 @@ pub enum Command {
         path: PathBuf,
         plan: Plan,
     },
+    /// Asks for the port and state of the simulated server.
+    GetMockServer,
+    /// Remembers the port of the simulated server; ignored while it runs.
+    SetMockPort(u16),
+    StartMock {
+        port: u16,
+    },
+    StopMock,
+    /// Lists the simulated endpoints of the active set.
+    ListMockEndpoints,
+    /// Creates an endpoint (`original: None`) or replaces that one.
+    SaveMockEndpoint {
+        original: Option<MockId>,
+        endpoint: MockEndpoint,
+    },
+    DeleteMockEndpoint(MockId),
+    /// Tries to listen for the proxy again; does nothing if it already does.
+    StartProxy {
+        port: u16,
+    },
     Shutdown,
 }
 
@@ -209,9 +230,31 @@ pub enum WarningKind {
     CorruptTargets,
     /// `endpoints.json` of the active set is unreadable or breaks the rules.
     CorruptEndpoints,
+    /// `mock-endpoints.json` of the active set is unreadable or invalid.
+    CorruptMockEndpoints,
     /// A target with certificate verification on reached a server whose
     /// certificate is not trusted.
     UpstreamCertificateRejected,
+}
+
+/// Why the proxy could not listen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProxyBindError {
+    InUse,
+    Other(String),
+}
+
+/// One request received by the simulated server. It holds no header and
+/// nothing of the body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MockRequest {
+    pub at: String,
+    pub method: String,
+    /// With its query.
+    pub path: String,
+    pub status: u16,
+    /// Whether an endpoint was defined for it.
+    pub matched: bool,
 }
 
 /// Events emitted by the core.
@@ -326,6 +369,32 @@ pub enum Event {
     /// The change was not made and nothing is different.
     DataDirRefused {
         reason: String,
+    },
+    /// Port and state of the simulated server; `error` says why the last
+    /// request about it was refused.
+    MockServer {
+        port: u16,
+        running: bool,
+        error: Option<MockPortError>,
+    },
+    /// Simulated endpoints of `set` (the active one), sorted.
+    MockEndpointsListed {
+        set: String,
+        endpoints: Vec<MockEndpoint>,
+    },
+    MockEndpointSaved {
+        endpoint: MockEndpoint,
+    },
+    /// Nothing changed.
+    MockEndpointRejected {
+        id: MockId,
+        error: MockError,
+    },
+    MockRequest(MockRequest),
+    /// The proxy could not listen; only with `run_without_proxy`.
+    ProxyFailed {
+        port: u16,
+        error: ProxyBindError,
     },
     Stopped,
 }

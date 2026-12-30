@@ -1,6 +1,7 @@
 //! JSON-file cache organised in named sets (see contracts/cache-format.md).
 
 pub mod endpoints;
+pub mod mock;
 pub mod response;
 pub mod sets;
 pub mod targets;

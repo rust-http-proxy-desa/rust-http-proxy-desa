@@ -10,6 +10,7 @@ use crate::engine::{self, Shared};
 use crate::error::CoreError;
 use crate::key::RequestKey;
 use crate::location::{self, Plan};
+use crate::mock::{self, MockEndpoint, MockError, MockId};
 use crate::resend;
 use crate::simulation::{Simulation, SimulationError, TargetRef};
 use crate::store::{Kind, StoredResponse};
@@ -197,6 +198,103 @@ fn set_endpoint(shared: &Shared, endpoint: &Endpoint, marked: bool) {
             list.push(endpoint);
         }
     });
+}
+
+fn mock_failed(shared: &Shared, error: &CoreError) {
+    let kind = match error {
+        CoreError::Corrupt { .. } => WarningKind::CorruptMockEndpoints,
+        _ => WarningKind::CommandFailed,
+    };
+    shared.emitter.warn(kind, error.to_string());
+}
+
+/// Emits the simulated endpoints of the active set. An unreadable file is
+/// reported and shown as empty, the same way the server treats it.
+fn emit_mock_endpoints(shared: &Shared) {
+    let set = shared.store.active_set();
+    let endpoints = shared.store.read_mock_endpoints(&set).unwrap_or_else(|e| {
+        mock_failed(shared, &e);
+        Vec::new()
+    });
+    shared
+        .emitter
+        .emit(Event::MockEndpointsListed { set, endpoints });
+}
+
+/// Applies a change to the endpoints of the active set; `change` answers why
+/// it is refused. Returns whether it was written.
+fn change_mock_endpoints(
+    shared: &Shared,
+    id: MockId,
+    change: impl FnOnce(&mut Vec<MockEndpoint>) -> Result<(), MockError>,
+) -> bool {
+    let set = shared.store.active_set();
+    let mut list = match shared.store.read_mock_endpoints(&set) {
+        Ok(list) => list,
+        Err(e) => {
+            mock_failed(shared, &e);
+            return false;
+        }
+    };
+    if let Err(error) = change(&mut list) {
+        shared
+            .emitter
+            .emit(Event::MockEndpointRejected { id, error });
+        return false;
+    }
+    match shared.store.write_mock_endpoints(&set, &list) {
+        Ok(()) => true,
+        Err(e) => {
+            mock_failed(shared, &e);
+            false
+        }
+    }
+}
+
+fn save_mock_endpoint(shared: &Shared, original: Option<MockId>, endpoint: MockEndpoint) {
+    let id = original.clone().unwrap_or_else(|| endpoint.id());
+    let endpoint = match endpoint.normalized() {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            return shared
+                .emitter
+                .emit(Event::MockEndpointRejected { id, error })
+        }
+    };
+    let new = endpoint.clone();
+    let written = change_mock_endpoints(shared, id, |list| {
+        if let Some(original) = &original {
+            let at = list
+                .iter()
+                .position(|e| mock::same_id(&e.id(), original))
+                .ok_or(MockError::NotFound)?;
+            list.remove(at);
+        }
+        if list.iter().any(|e| mock::same_id(&e.id(), &new.id())) {
+            return Err(MockError::Duplicated);
+        }
+        list.push(new);
+        Ok(())
+    });
+    if written {
+        shared.emitter.emit(Event::MockEndpointSaved { endpoint });
+        emit_mock_endpoints(shared);
+    }
+}
+
+fn delete_mock_endpoint(shared: &Shared, id: MockId) {
+    let gone = id.clone();
+    let written = change_mock_endpoints(shared, id, |list| {
+        let at = list
+            .iter()
+            .position(|e| mock::same_id(&e.id(), &gone))
+            .ok_or(MockError::NotFound)?;
+        list.remove(at);
+        Ok(())
+    });
+    if written {
+        emit_mock_endpoints(shared);
+    }
 }
 
 /// Emits the targets of the active set. An unreadable file is reported and
@@ -411,6 +509,7 @@ fn change_data_dir(shared: &Shared, path: PathBuf, confirmed: Plan) {
                 }
                 shared.emitter.emit(Event::DataDirChanged);
                 emit_endpoints(shared);
+                emit_mock_endpoints(shared);
                 emit_data_dir(shared);
                 emit_sets(shared);
                 emit_responses(shared);
@@ -509,6 +608,17 @@ pub(crate) fn handle_command(shared: &Arc<Shared>, command: Command) {
         Command::ListEndpoints => emit_endpoints(shared),
         Command::SetEndpoint { endpoint, marked } => set_endpoint(shared, &endpoint, marked),
         Command::ClearEndpoints => change_endpoints(shared, Vec::clear),
+        Command::ListMockEndpoints => emit_mock_endpoints(shared),
+        Command::SaveMockEndpoint { original, endpoint } => {
+            save_mock_endpoint(shared, original, endpoint);
+        }
+        Command::DeleteMockEndpoint(id) => delete_mock_endpoint(shared, id),
+        // Owned by the command loop, which holds both listeners.
+        Command::GetMockServer
+        | Command::SetMockPort(_)
+        | Command::StartMock { .. }
+        | Command::StopMock
+        | Command::StartProxy { .. } => {}
         Command::SaveTarget {
             original_prefix,
             target,

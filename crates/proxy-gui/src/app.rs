@@ -8,12 +8,13 @@ use proxy_core::{Core, CoreHandle, Mode, ProxyConfig};
 
 use crate::editor::EditorState;
 use crate::exchange_edit::{finish_resend, Drafts};
-use crate::state::{describe_start_error, AppState, Inspected, Screen};
+use crate::state::{describe_start_error, AppState, Inspected, Screen, BAD_PORT};
 use crate::theme;
 use crate::views::dialog::{self, Tone};
 use crate::views::settings::SettingsPanels;
 use crate::views::{
-    clear_cache, data_dir, exchange, left_column, mode_bar, responses, settings, simulation, status,
+    clear_cache, data_dir, exchange, left_column, mock, mode_bar, responses, settings, simulation,
+    status,
 };
 
 /// Default port when `PROXY_PORT` is not set.
@@ -80,12 +81,19 @@ impl ProxyApp {
         config.unavailable_data_dir = resolved.unavailable;
         self.state.data.default_dir = Some(default_dir);
         config.port = port;
+        // The simulated back-end works although the proxy cannot listen.
+        config.run_without_proxy = true;
         config.initial_mode = self.state.mode;
         let ctx = self.ctx.clone();
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
         match Core::start(config, Some(notify)) {
             Ok(handle) => {
-                crate::report::note("core", &format!("listening on {}", handle.local_addr()));
+                let address = handle.local_addr();
+                if address.port() == 0 {
+                    crate::report::note("core", "started; the proxy could not listen");
+                } else {
+                    crate::report::note("core", &format!("listening on {address}"));
+                }
                 self.state.ca_cert_path = Some(handle.ca_certificate_path());
                 self.handle = Some(handle);
                 self.start_error = None;
@@ -137,7 +145,8 @@ impl ProxyApp {
             commands.extend(finish_resend(&mut self.state, &mut self.drafts, id));
         }
         self.send(commands);
-        self.state.dirty = self.drafts.is_dirty() || self.editor.is_dirty();
+        self.state.dirty =
+            self.drafts.is_dirty() || self.editor.is_dirty() || self.state.mock.is_dirty();
     }
 
     /// The warning that appears when an action would lose unsaved changes.
@@ -164,6 +173,7 @@ impl ProxyApp {
         if discard {
             self.drafts.clear();
             self.editor.revert();
+            self.state.mock.discard();
             self.state.dirty = false;
             return self.state.confirm_pending();
         }
@@ -200,6 +210,21 @@ impl ProxyApp {
         });
     }
 
+    /// The proxy could not listen; the rest of the app works.
+    fn show_proxy_error(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
+        ui.heading("No se pudo iniciar el proxy");
+        if let Some(message) = &self.state.proxy_error {
+            ui.colored_label(crate::theme::DANGER, message);
+        }
+        ui.horizontal(|ui| {
+            ui.label("Puerto:");
+            ui.add(egui::TextEdit::singleline(&mut self.port_text).desired_width(70.0));
+            if ui.button("Reintentar").clicked() {
+                commands.extend(self.state.retry_proxy(&self.port_text));
+            }
+        });
+    }
+
     fn show_start_error(&mut self, ui: &mut egui::Ui, message: String) {
         ui.heading("No se pudo iniciar el proxy");
         ui.colored_label(crate::theme::DANGER, message);
@@ -209,10 +234,7 @@ impl ProxyApp {
             if ui.button("Reintentar").clicked() {
                 match self.port_text.trim().parse::<u16>() {
                     Ok(port) => self.start(port),
-                    Err(_) => {
-                        self.start_error =
-                            Some("El puerto debe ser un número entre 0 y 65535.".to_string())
-                    }
+                    Err(_) => self.start_error = Some(BAD_PORT.to_string()),
                 }
             }
         });
@@ -258,9 +280,14 @@ impl eframe::App for ProxyApp {
             egui::CentralPanel::default().show(ui, |ui| self.show_start_error(ui, message));
             return;
         }
-        match self.state.screen {
-            Screen::Main => self.show_main(ui, &mut commands),
-            Screen::Settings => self.show_settings(ui, &mut commands),
+        if self.state.shows_proxy_error() {
+            egui::CentralPanel::default().show(ui, |ui| self.show_proxy_error(ui, &mut commands));
+        } else {
+            match self.state.screen {
+                Screen::Main => self.show_main(ui, &mut commands),
+                Screen::Settings => self.show_settings(ui, &mut commands),
+                Screen::Mock => commands.extend(mock::show(ui, &mut self.state)),
+            }
         }
         commands.extend(self.show_unsaved_warning(ui));
         commands.extend(clear_cache::show(ui, &mut self.state));

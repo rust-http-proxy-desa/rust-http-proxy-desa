@@ -14,6 +14,7 @@ pub mod editor;
 pub mod exchange_edit;
 pub mod graphics;
 pub mod json_style;
+pub mod mock_edit;
 pub mod report;
 pub mod saved_note;
 pub mod settings_layout;

@@ -47,7 +47,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) -> Option<Command> {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             theme::segmented(ui, |ui| {
                 for (screen, name) in [
-                    (Screen::Main, "Principal"),
+                    (Screen::Main, "Caché"),
+                    (Screen::Mock, "Back-end simulado"),
                     (Screen::Settings, "Configuración"),
                 ] {
                     if ui.selectable_label(state.screen == screen, name).clicked() {

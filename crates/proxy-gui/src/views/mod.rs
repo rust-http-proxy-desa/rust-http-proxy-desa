@@ -9,6 +9,7 @@ pub mod editor;
 pub mod endpoints;
 pub mod exchange;
 pub mod left_column;
+pub mod mock;
 pub mod mode_bar;
 pub mod responses;
 pub mod sets;

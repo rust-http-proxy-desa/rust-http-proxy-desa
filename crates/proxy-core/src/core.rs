@@ -9,12 +9,13 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc as tokio_mpsc, watch};
 
-use crate::api::{Command, Emitter, Event};
+use crate::api::{Command, Emitter, Event, ProxyBindError, WarningKind};
 use crate::commands::handle_command;
 use crate::config::ProxyConfig;
 use crate::engine::Shared;
 use crate::error::CoreError;
 use crate::inspector::Inspector;
+use crate::mock::{self, server as mock_server, MockPortError};
 use crate::server;
 use crate::simulation::Simulations;
 use crate::store::Store;
@@ -50,7 +51,7 @@ pub enum SendError {
 pub struct CoreHandle {
     commands: tokio_mpsc::Sender<Command>,
     events: mpsc::Receiver<Event>,
-    addr: SocketAddr,
+    port: Arc<AtomicU16>,
     ca: Arc<LocalCa>,
     thread: Option<JoinHandle<()>>,
 }
@@ -84,9 +85,10 @@ impl CoreHandle {
         self.ca.cert_path().to_path_buf()
     }
 
-    /// Address the proxy listens on (always `127.0.0.1`).
+    /// Address the proxy listens on (always `127.0.0.1`); port 0 while it
+    /// could not listen (see `run_without_proxy`).
     pub fn local_addr(&self) -> SocketAddr {
-        self.addr
+        SocketAddr::from((server::LISTEN_IP, self.port.load(Ordering::Relaxed)))
     }
 
     /// Stops the core and waits for it to finish.
@@ -125,7 +127,7 @@ impl Core {
             emitter,
             inspector: Inspector::default(),
             next_id: AtomicU64::new(1),
-            listen_port: AtomicU16::new(0),
+            listen_port: Arc::new(AtomicU16::new(0)),
             trust_runner: config
                 .trust_runner
                 .unwrap_or_else(|| Arc::new(SystemRunner::default())),
@@ -136,18 +138,20 @@ impl Core {
         let (command_tx, command_rx) = tokio_mpsc::channel(COMMAND_QUEUE);
         let (ready_tx, ready_rx) = mpsc::channel();
         let port = config.port;
+        let run_without_proxy = config.run_without_proxy;
+        let listen_port = Arc::clone(&shared.listen_port);
 
         let ca = Arc::clone(&shared.ca);
         let thread = std::thread::Builder::new()
             .name("proxy-core".to_string())
-            .spawn(move || run(shared, port, command_rx, ready_tx))
+            .spawn(move || run(shared, port, run_without_proxy, command_rx, ready_tx))
             .map_err(|e| StartError::Bind { port, source: e })?;
 
         match ready_rx.recv() {
-            Ok(Ok(addr)) => Ok(CoreHandle {
+            Ok(Ok(())) => Ok(CoreHandle {
                 commands: command_tx,
                 events: event_rx,
-                addr,
+                port: listen_port,
                 ca,
                 thread: Some(thread),
             }),
@@ -163,11 +167,132 @@ impl Core {
     }
 }
 
+/// Opens the proxy listener; its real port is remembered when it works.
+async fn listen(shared: &Shared, port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    let listener = server::bind(port).await?;
+    let port = listener.local_addr()?.port();
+    shared.listen_port.store(port, Ordering::Relaxed);
+    Ok(listener)
+}
+
+fn bind_error(e: &std::io::Error) -> ProxyBindError {
+    match e.kind() {
+        std::io::ErrorKind::AddrInUse => ProxyBindError::InUse,
+        _ => ProxyBindError::Other(e.to_string()),
+    }
+}
+
+/// The two listeners, owned by the command loop.
+struct Servers {
+    shared: Arc<Shared>,
+    stop: watch::Sender<bool>,
+    /// The port the proxy was last asked to listen on.
+    proxy_port: u16,
+    mock: Option<mock_server::Running>,
+}
+
+impl Servers {
+    fn proxy_running(&self) -> bool {
+        self.shared.listen_port.load(Ordering::Relaxed) != 0
+    }
+
+    fn serve_proxy(&self, listener: tokio::net::TcpListener) {
+        let port = self.shared.listen_port.load(Ordering::Relaxed);
+        tokio::spawn(server::serve(
+            listener,
+            Arc::clone(&self.shared),
+            self.stop.subscribe(),
+        ));
+        self.shared.emitter.emit(Event::Started { port });
+    }
+
+    async fn start_proxy(&mut self, port: u16) {
+        if self.proxy_running() {
+            return;
+        }
+        self.proxy_port = port;
+        match listen(&self.shared, port).await {
+            Ok(listener) => self.serve_proxy(listener),
+            Err(e) => self.shared.emitter.emit(Event::ProxyFailed {
+                port,
+                error: bind_error(&e),
+            }),
+        }
+    }
+
+    /// Whether the simulated server may use `port`. The port the proxy could
+    /// not open is kept for it, or trying again would fail.
+    fn check_mock_port(&self, port: u16) -> Result<(), MockPortError> {
+        let proxy = match self.shared.listen_port.load(Ordering::Relaxed) {
+            0 => self.proxy_port,
+            listening => listening,
+        };
+        mock::validate_port(port, (proxy != 0).then_some(proxy))
+    }
+
+    fn mock_port(&self) -> u16 {
+        self.mock
+            .as_ref()
+            .map_or_else(|| mock::read_port(&self.shared.config_dir), |m| m.port)
+    }
+
+    fn report_mock(&self, port: u16, error: Option<MockPortError>) {
+        self.shared.emitter.emit(Event::MockServer {
+            port,
+            running: self.mock.is_some(),
+            error,
+        });
+    }
+
+    fn remember_mock_port(&self, port: u16) {
+        if let Err(e) = mock::write_port(&self.shared.config_dir, port) {
+            self.shared
+                .emitter
+                .warn(WarningKind::CommandFailed, format!("save the port: {e}"));
+        }
+    }
+
+    fn set_mock_port(&self, port: u16) {
+        let mut error = None;
+        if self.mock.is_none() {
+            match self.check_mock_port(port) {
+                Ok(()) => self.remember_mock_port(port),
+                Err(e) => error = Some(e),
+            }
+        }
+        self.report_mock(self.mock_port(), error);
+    }
+
+    async fn start_mock(&mut self, port: u16) {
+        if self.mock.is_some() {
+            return self.report_mock(self.mock_port(), None);
+        }
+        if let Err(e) = self.check_mock_port(port) {
+            return self.report_mock(self.mock_port(), Some(e));
+        }
+        self.remember_mock_port(port);
+        match mock_server::start(Arc::clone(&self.shared), port).await {
+            Ok(running) => {
+                self.mock = Some(running);
+                self.report_mock(port, None);
+            }
+            Err(e) => self.report_mock(port, Some(e)),
+        }
+    }
+
+    async fn stop_mock(&mut self) {
+        if let Some(running) = self.mock.take() {
+            running.stop().await;
+        }
+    }
+}
+
 fn run(
     shared: Arc<Shared>,
     port: u16,
+    run_without_proxy: bool,
     mut commands: tokio_mpsc::Receiver<Command>,
-    ready: mpsc::Sender<Result<SocketAddr, StartError>>,
+    ready: mpsc::Sender<Result<(), StartError>>,
 ) {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -180,8 +305,9 @@ fn run(
         }
     };
     runtime.block_on(async {
-        let listener = match server::bind(port).await {
-            Ok(listener) => listener,
+        let listener = match listen(&shared, port).await {
+            Ok(listener) => Ok(listener),
+            Err(e) if run_without_proxy => Err(bind_error(&e)),
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
                 let _ = ready.send(Err(StartError::PortInUse(port)));
                 return;
@@ -191,27 +317,35 @@ fn run(
                 return;
             }
         };
-        let addr = match listener.local_addr() {
-            Ok(addr) => addr,
-            Err(source) => {
-                let _ = ready.send(Err(StartError::Bind { port, source }));
-                return;
-            }
-        };
-        shared.listen_port.store(addr.port(), Ordering::Relaxed);
-        let _ = ready.send(Ok(addr));
-        shared.emitter.emit(Event::Started { port: addr.port() });
+        let _ = ready.send(Ok(()));
 
-        let (stop_tx, stop_rx) = watch::channel(false);
-        tokio::spawn(server::serve(listener, Arc::clone(&shared), stop_rx));
+        let mut servers = Servers {
+            shared: Arc::clone(&shared),
+            stop: watch::channel(false).0,
+            proxy_port: port,
+            mock: None,
+        };
+        match listener {
+            Ok(listener) => servers.serve_proxy(listener),
+            Err(error) => shared.emitter.emit(Event::ProxyFailed { port, error }),
+        }
 
         while let Some(command) = commands.recv().await {
-            if matches!(command, Command::Shutdown) {
-                break;
+            match command {
+                Command::Shutdown => break,
+                Command::GetMockServer => servers.report_mock(servers.mock_port(), None),
+                Command::SetMockPort(port) => servers.set_mock_port(port),
+                Command::StartMock { port } => servers.start_mock(port).await,
+                Command::StopMock => {
+                    servers.stop_mock().await;
+                    servers.report_mock(servers.mock_port(), None);
+                }
+                Command::StartProxy { port } => servers.start_proxy(port).await,
+                other => handle_command(&shared, other),
             }
-            handle_command(&shared, command);
         }
-        let _ = stop_tx.send(true);
+        servers.stop_mock().await;
+        let _ = servers.stop.send(true);
         shared.emitter.emit(Event::Stopped);
     });
     runtime.shutdown_timeout(Duration::from_secs(1));

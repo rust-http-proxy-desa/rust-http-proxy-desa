@@ -21,6 +21,7 @@ pub const SETTINGS_FILE: &str = "settings.json";
 const STAGING_DIR: &str = ".http-proxy-copy";
 const TARGETS_FILE: &str = "targets.json";
 const ENDPOINTS_FILE: &str = "endpoints.json";
+use crate::store::mock::MOCK_FILE;
 
 #[derive(Serialize, Deserialize)]
 struct Settings {
@@ -145,9 +146,15 @@ fn has_data(dir: &Path) -> bool {
     state
         || fs::read_dir(dir.join(SETS_DIR)).is_ok_and(|sets| {
             sets.flatten().any(|set| {
-                [RESPONSES_DIR, OVERRIDES_DIR, TARGETS_FILE, ENDPOINTS_FILE]
-                    .iter()
-                    .any(|name| set.path().join(name).exists())
+                [
+                    RESPONSES_DIR,
+                    OVERRIDES_DIR,
+                    TARGETS_FILE,
+                    ENDPOINTS_FILE,
+                    MOCK_FILE,
+                ]
+                .iter()
+                .any(|name| set.path().join(name).exists())
             })
         })
 }
@@ -261,6 +268,7 @@ fn prepare(from: &Path, staging: &Path) -> Result<()> {
             &set.path().join(ENDPOINTS_FILE),
             &target.join(ENDPOINTS_FILE),
         )?;
+        copy_file(&set.path().join(MOCK_FILE), &target.join(MOCK_FILE))?;
         for dir in [RESPONSES_DIR, OVERRIDES_DIR] {
             fs::create_dir_all(target.join(dir))?;
             let entries = match fs::read_dir(set.path().join(dir)) {

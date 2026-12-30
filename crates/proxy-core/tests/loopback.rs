@@ -38,6 +38,8 @@ fn proxy_config_has_no_field_for_the_listen_address() {
         // Reviewed against principle I: neither is an address.
         trust_runner: _,
         trust_platform: _,
+        // Spec 012: whether to go on without the proxy, not an address.
+        run_without_proxy: _,
     } = config(&dir, 0);
 }
 
@@ -63,4 +65,34 @@ fn shutdown_stops_the_listener_and_emits_stopped() {
     assert!(std::net::TcpStream::connect(addr).is_ok());
     handle.shutdown();
     assert!(std::net::TcpStream::connect(addr).is_err());
+}
+
+#[test]
+fn the_simulated_server_listens_only_on_127_0_0_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = Core::start(config(&dir, 0), None).unwrap();
+    let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    handle
+        .send(proxy_core::api::Command::StartMock { port })
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
+        assert!(std::time::Instant::now() < deadline, "it never listened");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // The address of this machine in its network, if it has one (connecting a
+    // UDP socket sends nothing).
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    if socket.connect("192.0.2.1:9").is_ok() {
+        let own = socket.local_addr().unwrap().ip();
+        if !own.is_loopback() && !own.is_unspecified() {
+            let address = std::net::SocketAddr::new(own, port);
+            let timeout = std::time::Duration::from_millis(500);
+            assert!(std::net::TcpStream::connect_timeout(&address, timeout).is_err());
+        }
+    }
+    handle.shutdown();
+    assert!(std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
 }

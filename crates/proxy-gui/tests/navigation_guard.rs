@@ -202,3 +202,62 @@ fn clearing_the_traffic_asks_only_when_the_open_entry_would_be_lost() {
     assert_eq!(state.inspected, Inspected::Nothing);
     assert!(state.traffic.is_empty());
 }
+
+fn mock_endpoint(path: &str) -> proxy_core::mock::MockEndpoint {
+    proxy_core::mock::MockEndpoint {
+        method: proxy_core::mock::MockMethod::Get,
+        path: path.into(),
+        status: 200,
+        body: String::new(),
+    }
+}
+
+/// On the simulated back-end, with `/a` open and changed.
+fn writing_an_endpoint() -> AppState {
+    let mut state = dirty_state();
+    state.screen = Screen::Mock;
+    state
+        .mock
+        .listed(vec![mock_endpoint("/a"), mock_endpoint("/b")]);
+    state.navigate(Navigation::OpenMock(mock_endpoint("/a").id()));
+    state.mock.draft.as_mut().unwrap().body = "x".into();
+    state.dirty = state.mock.is_dirty();
+    assert!(state.dirty);
+    state
+}
+
+#[test]
+fn an_endpoint_with_changes_asks_before_being_left() {
+    let new = Navigation::NewMock {
+        method: proxy_core::mock::MockMethod::Get,
+        path: "/".into(),
+    };
+    for action in [
+        Navigation::OpenMock(mock_endpoint("/b").id()),
+        new,
+        Navigation::Screen(Screen::Main),
+        Navigation::SelectSet("b".into()),
+        Navigation::ChangeDataDir {
+            path: "/tmp/x".into(),
+            plan: Plan::Copy,
+        },
+    ] {
+        let mut state = writing_an_endpoint();
+        assert!(state.navigate(action.clone()).is_empty(), "{action:?}");
+        assert_eq!(state.pending, Some(action));
+        assert_eq!(state.mock.draft.as_ref().unwrap().body, "x");
+    }
+    let mut state = writing_an_endpoint();
+    state.navigate(Navigation::OpenMock(mock_endpoint("/a").id()));
+    assert_eq!(state.pending, None, "the open one is not left");
+}
+
+#[test]
+fn an_endpoint_without_changes_is_left_at_once() {
+    let mut state = writing_an_endpoint();
+    state.mock.draft.as_mut().unwrap().revert();
+    state.dirty = state.mock.is_dirty();
+    state.navigate(Navigation::OpenMock(mock_endpoint("/b").id()));
+    assert_eq!(state.pending, None);
+    assert_eq!(state.mock.draft.as_ref().unwrap().path, "/b");
+}

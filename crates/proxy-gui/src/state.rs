@@ -4,11 +4,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use proxy_core::api::{
-    Command, Event, ResponseSummary, SaveOutcome, Source, TrafficEntry, WarningKind,
+    Command, Event, ProxyBindError, ResponseSummary, SaveOutcome, Source, TrafficEntry, WarningKind,
 };
 use proxy_core::endpoints::Endpoint;
 use proxy_core::inspector::{BodyView, Exchange};
 use proxy_core::location::{Plan, Refusal};
+use proxy_core::mock::{MockId, MockMethod};
 use proxy_core::resend::{ResendError, ResendRequest};
 use proxy_core::simulation::{Simulation, SimulationError};
 use proxy_core::store::{ClearReport, StoredResponse};
@@ -17,7 +18,10 @@ use proxy_core::trust::Platform;
 use proxy_core::{Mode, StartError};
 
 use crate::ca_trust::TrustUi;
+use crate::mock_edit::{describe_mock_error, MockUi};
 
+/// Shown when the port typed for the proxy is not a number.
+pub const BAD_PORT: &str = "El puerto debe ser un número entre 0 y 65535.";
 /// Most traffic entries kept in memory.
 pub const MAX_TRAFFIC: usize = 1000;
 /// Most messages kept in memory.
@@ -106,6 +110,10 @@ pub enum Navigation {
     ClearTraffic,
     /// Use another data folder, as the plan that was confirmed says.
     ChangeDataDir { path: PathBuf, plan: Plan },
+    /// Open a simulated endpoint.
+    OpenMock(MockId),
+    /// Write a new simulated endpoint.
+    NewMock { method: MockMethod, path: String },
 }
 
 /// What the interface knows about the data folder (spec 009).
@@ -168,6 +176,8 @@ pub enum Screen {
     Main,
     /// Targets, cache sets and the HTTPS certificate.
     Settings,
+    /// The simulated back-end.
+    Mock,
 }
 
 /// The list shown in the left column of the main screen.
@@ -268,6 +278,10 @@ pub struct AppState {
     /// What the certificate card remembers about the trust in the system.
     pub trust: TrustUi,
     pub data: DataFolder,
+    /// The simulated back-end screen.
+    pub mock: MockUi,
+    /// Why the proxy is not listening, while the rest of the app works.
+    pub proxy_error: Option<String>,
 }
 
 /// Address the app must use to reach the proxy.
@@ -355,6 +369,30 @@ pub fn matches_filter(filter: &str, method: &str, url: &str, status: Option<u16>
             .contains(&filter.to_lowercase())
 }
 
+/// What the interface asks for once the core is running.
+fn initial_requests() -> Vec<Command> {
+    vec![
+        Command::ListSets,
+        Command::ListResponses,
+        Command::ListTargets,
+        Command::ListEndpoints,
+        Command::CaTrustStatus,
+        Command::GetMockServer,
+        Command::ListMockEndpoints,
+    ]
+}
+
+/// The same words as [`describe_start_error`], for a proxy that could not
+/// listen while the app runs.
+fn describe_bind_error(port: u16, error: &ProxyBindError) -> String {
+    match error {
+        ProxyBindError::InUse => describe_start_error(&StartError::PortInUse(port)),
+        ProxyBindError::Other(reason) => {
+            format!("No se pudo escuchar en 127.0.0.1:{port}: {reason}")
+        }
+    }
+}
+
 /// Spanish, user-facing description of a start failure (FR-016).
 pub fn describe_start_error(error: &StartError) -> String {
     match error {
@@ -405,6 +443,25 @@ impl AppState {
             ca_cert_path: None,
             trust: TrustUi::new(Platform::current()),
             data: DataFolder::default(),
+            mock: MockUi::default(),
+            proxy_error: None,
+        }
+    }
+
+    /// Whether the screen in view is replaced by the proxy error: the
+    /// simulated back-end does not need the proxy.
+    pub fn shows_proxy_error(&self) -> bool {
+        self.proxy_error.is_some() && self.screen != Screen::Mock
+    }
+
+    /// «Reintentar»: listen for the proxy on the port typed, or say why not.
+    pub fn retry_proxy(&mut self, typed: &str) -> Option<Command> {
+        match typed.trim().parse::<u16>() {
+            Ok(port) => Some(Command::StartProxy { port }),
+            Err(_) => {
+                self.proxy_error = Some(BAD_PORT.to_string());
+                None
+            }
         }
     }
 
@@ -501,7 +558,10 @@ impl AppState {
             Navigation::SelectSet(name) => *name != self.active_set,
             Navigation::DeleteSet(name) => *name == self.active_set,
             Navigation::Screen(screen) => *screen != self.screen,
-            Navigation::ChangeDataDir { .. } => true,
+            Navigation::ChangeDataDir { .. } | Navigation::NewMock { .. } => true,
+            Navigation::OpenMock(id) => {
+                self.mock.draft.as_ref().and_then(|d| d.original.as_ref()) != Some(id)
+            }
             // A saved response that is open stays.
             Navigation::ClearTraffic => !matches!(self.inspected, Inspected::Nothing),
         }
@@ -556,6 +616,14 @@ impl AppState {
                 self.data.changing = true;
                 vec![Command::ChangeDataDir { path, plan }]
             }
+            Navigation::OpenMock(id) => {
+                self.mock.open(&id);
+                Vec::new()
+            }
+            Navigation::NewMock { method, path } => {
+                self.mock.open_new(method, &path);
+                Vec::new()
+            }
         }
     }
 
@@ -606,6 +674,7 @@ impl AppState {
         self.clear_dialog = None;
         self.responses_filter.clear();
         self.reveal = None;
+        self.mock.forget_endpoints();
     }
 
     /// Opens the confirmation to empty the active set. It sends nothing.
@@ -721,13 +790,56 @@ impl AppState {
         match event {
             Event::Started { port } => {
                 self.port = Some(port);
-                vec![
-                    Command::ListSets,
-                    Command::ListResponses,
-                    Command::ListTargets,
-                    Command::ListEndpoints,
-                    Command::CaTrustStatus,
-                ]
+                self.proxy_error = None;
+                initial_requests()
+            }
+            Event::ProxyFailed { port, error } => {
+                self.port = None;
+                self.proxy_error = Some(describe_bind_error(port, &error));
+                initial_requests()
+            }
+            Event::MockServer {
+                port,
+                running,
+                error,
+            } => {
+                self.mock.server(port, running, error);
+                Vec::new()
+            }
+            Event::MockEndpointsListed { set, endpoints } => {
+                if set == self.active_set {
+                    self.mock.listed(endpoints);
+                }
+                Vec::new()
+            }
+            Event::MockEndpointSaved { endpoint } => {
+                if let Some(draft) = &mut self.mock.draft {
+                    draft.saved(&endpoint);
+                }
+                Vec::new()
+            }
+            Event::MockEndpointRejected { id, error } => {
+                let shown = self
+                    .mock
+                    .draft
+                    .as_mut()
+                    .is_some_and(|draft| draft.rejected(error));
+                if !shown {
+                    self.push_message(
+                        Severity::Error,
+                        format!(
+                            "{} {}: {}",
+                            id.method.as_str(),
+                            id.path,
+                            describe_mock_error(error)
+                        ),
+                    );
+                }
+                Vec::new()
+            }
+            Event::MockRequest(request) => {
+                self.mock.received(request);
+                Vec::new()
             }
             Event::ModeChanged(mode) => {
                 // Hearing the same mode again keeps the panel the user picked.
@@ -754,6 +866,8 @@ impl AppState {
                     follow_up.push(Command::ListTargets);
                     self.endpoints.clear();
                     follow_up.push(Command::ListEndpoints);
+                    self.mock.forget_endpoints();
+                    follow_up.push(Command::ListMockEndpoints);
                 }
                 follow_up
             }
@@ -1070,6 +1184,10 @@ impl AppState {
             WarningKind::CorruptEndpoints => (
                 Severity::Warning,
                 format!("Marcas dañadas, se ignoran: {message}"),
+            ),
+            WarningKind::CorruptMockEndpoints => (
+                Severity::Warning,
+                format!("End-points simulados dañados, se ignoran: {message}"),
             ),
             WarningKind::UpstreamCertificateRejected => (
                 Severity::Error,

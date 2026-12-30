@@ -99,7 +99,9 @@ impl Bar {
 #[test]
 fn the_main_screen_tab_is_not_called_like_a_panel() {
     let bar = Bar::new(Mode::Passthrough, 1100.0);
-    assert!(bar.shows("Principal"));
+    assert!(bar.shows("Caché"));
+    assert!(bar.shows("Back-end simulado"));
+    assert!(!bar.shows("Principal"));
     assert!(bar.shows("Configuración"));
     assert!(!bar.shows("Tráfico"));
 }
@@ -135,7 +137,8 @@ fn the_longest_mode_fits_the_smallest_window() {
     let drawn = [
         "HTTP cache proxy",
         "Red y actualizar caché",
-        "Principal",
+        "Caché",
+        "Back-end simulado",
         "Configuración",
     ]
     .map(|name| (name, bar.rect_of(name)));

@@ -44,6 +44,9 @@ pub struct ProxyConfig {
     /// `Platform::current()` is `Other`, which would hide the macOS and Windows
     /// logic from the tests that use a fake runner).
     pub trust_platform: Option<Platform>,
+    /// Keep running when the proxy port cannot be opened, so the simulated
+    /// server still works; `StartProxy` tries again.
+    pub run_without_proxy: bool,
 }
 
 impl ProxyConfig {
@@ -62,6 +65,7 @@ impl ProxyConfig {
             extra_upstream_roots: Vec::new(),
             trust_runner: None,
             trust_platform: None,
+            run_without_proxy: false,
         }
     }
 }

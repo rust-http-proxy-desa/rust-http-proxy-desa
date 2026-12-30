@@ -15,6 +15,7 @@ pub mod inspector;
 pub mod jsontext;
 pub mod key;
 pub mod location;
+pub mod mock;
 pub mod mode;
 pub mod refresh;
 pub mod resend;

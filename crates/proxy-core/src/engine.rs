@@ -84,7 +84,7 @@ pub(crate) struct Shared {
     pub inspector: Inspector,
     pub next_id: AtomicU64,
     /// Port the listener is bound to (`0` until it is bound).
-    pub listen_port: AtomicU16,
+    pub listen_port: Arc<AtomicU16>,
     /// Runs the commands that ask the system about the CA.
     pub trust_runner: Arc<dyn Runner>,
     pub trust_platform: Platform,

@@ -222,6 +222,7 @@ fn print_event(event: &Event) {
                 WarningKind::CommandFailed => "command failed",
                 WarningKind::CorruptTargets => "corrupt targets file",
                 WarningKind::CorruptEndpoints => "corrupt endpoints file",
+                WarningKind::CorruptMockEndpoints => "corrupt mock endpoints file",
                 WarningKind::UpstreamCertificateRejected => "server certificate not trusted",
             };
             eprintln!("warning ({label}): {message}");

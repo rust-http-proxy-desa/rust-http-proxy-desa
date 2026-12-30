@@ -59,7 +59,9 @@ fn starting_requests_sets_responses_targets_and_the_trust_state() {
             Command::ListResponses,
             Command::ListTargets,
             Command::ListEndpoints,
-            Command::CaTrustStatus
+            Command::CaTrustStatus,
+            Command::GetMockServer,
+            Command::ListMockEndpoints
         ]
     ));
 }
@@ -714,4 +716,36 @@ fn the_open_response_is_asked_for_again_when_it_changes() {
     assert!(asks(
         &state.apply(changed(SaveOutcome::KeptAfterError, KEY))
     ));
+}
+
+#[test]
+fn a_proxy_that_cannot_listen_leaves_the_simulated_back_end_usable() {
+    let mut state = AppState::new(Mode::Passthrough);
+    let started = format!("{:?}", state.apply(Event::Started { port: 1 }));
+    let failed = state.apply(Event::ProxyFailed {
+        port: 8080,
+        error: proxy_core::api::ProxyBindError::InUse,
+    });
+    assert_eq!(format!("{failed:?}"), started);
+    assert_eq!(state.port, None);
+    assert!(state.proxy_error.as_ref().unwrap().contains("8080"));
+    for (screen, shown) in [
+        (proxy_gui::state::Screen::Main, true),
+        (proxy_gui::state::Screen::Settings, true),
+        (proxy_gui::state::Screen::Mock, false),
+    ] {
+        state.screen = screen;
+        assert_eq!(state.shows_proxy_error(), shown, "{screen:?}");
+    }
+    assert!(matches!(
+        state.retry_proxy(" 9000 "),
+        Some(Command::StartProxy { port: 9000 })
+    ));
+    assert!(state.retry_proxy("x").is_none());
+    assert_eq!(
+        state.proxy_error.as_deref(),
+        Some(proxy_gui::state::BAD_PORT)
+    );
+    state.apply(Event::Started { port: 9000 });
+    assert_eq!(state.proxy_error, None);
 }

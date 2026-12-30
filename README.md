@@ -111,6 +111,31 @@ Los datos viven en `~/.http-proxy/data`, o en la
 [carpeta que elijas](#carpeta-de-datos), y la CA en `~/.http-proxy/config`
 (en la CLI se cambian con `--data-dir` y `--config-dir`).
 
+## Back-end simulado
+
+La pestaña **Back-end simulado** abre un servidor propio en `127.0.0.1` que responde con lo que tú
+escribes, para avanzar antes de que exista el back-end real.
+
+1. Elige un puerto (1024–65535; por defecto `3001`, distinto del del proxy) y pulsa
+   **Iniciar servidor**. La dirección se copia con **Copiar**. Arranca siempre detenido.
+2. Con **+ Nuevo end-point** indica verbo (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`), ruta
+   (`/usuarios`), estado (200–599) y cuerpo. El cuerpo se envía exactamente como lo escribes: como
+   `application/json` si es JSON válido y como texto plano si no.
+3. Guardar se aplica desde la siguiente petición, sin reiniciar el servidor.
+
+- **Parámetros:** `/usuarios/:id` responde a `/usuarios/1` o `/usuarios/abc`, un segmento por
+  parámetro. Si también existe `/usuarios/activos`, gana la ruta fija.
+- **Sin end-point:** responde `404` con `mock back-end: no endpoint for GET /ruta`.
+- **Coincidencia:** distingue mayúsculas, ignora la barra final y los parámetros de consulta.
+- **CORS:** las apps de `localhost` o `127.0.0.1` pueden leer las respuestas desde el navegador.
+- **Peticiones:** la lista muestra las últimas 500 (hora, verbo, ruta y estado), solo en memoria y
+  sin cabeceras ni cuerpo; desde una sin end-point se puede crear.
+- **Independiente del proxy:** funcionan a la vez. El modo, la caché, las marcas y la simulación de
+  red no le afectan, y sigue disponible aunque el puerto del proxy esté ocupado.
+- **Conjuntos:** los end-points son del conjunto activo, que es el mismo para los dos.
+- **Límites:** no hay cabeceras a medida, demoras, respuestas según el cuerpo o la consulta, ni
+  HTTPS. Solo existe en la interfaz de escritorio, no en la línea de comandos.
+
 ## Conjuntos
 
 Las respuestas se organizan en **conjuntos con nombre** (por ejemplo, uno por proyecto). Solo
@@ -492,8 +517,8 @@ terminal donde lo pegas; no se escribe nada en tu perfil ni en el registro.
 
 ## Carpeta de datos
 
-En **Configuración → Carpeta de datos** se ve dónde se guardan las respuestas, las ediciones y los
-destinos, y se puede elegir otra carpeta (escribiendo la ruta completa o con «Examinar…») sin
+En **Configuración → Carpeta de datos** se ve dónde se guardan las respuestas, las ediciones, los
+destinos y los end-points simulados (`sets/<conjunto>/mock-endpoints.json`), y se puede elegir otra carpeta (escribiendo la ruta completa o con «Examinar…») sin
 reiniciar.
 
 - Si la carpeta elegida **no tiene datos**, se copia en ella todo lo guardado. Si **ya los tiene**,

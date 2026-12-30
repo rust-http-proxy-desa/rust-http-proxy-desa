@@ -16,6 +16,7 @@ fn source(root: &Path) {
     write(&root.join("state.json"), r#"{"active_set":"team"}"#);
     write(&root.join("sets/team/targets.json"), "targets");
     write(&root.join("sets/team/endpoints.json"), "marks");
+    write(&root.join("sets/team/mock-endpoints.json"), "mocks");
     write(
         &root.join(format!("sets/team/responses/{KEY}.json")),
         "damaged {",
@@ -45,6 +46,7 @@ fn everything_saved_is_copied_as_it_is_and_nothing_else() {
     for file in [
         "state.json".to_string(),
         "sets/team/targets.json".to_string(),
+        "sets/team/mock-endpoints.json".to_string(),
         format!("sets/team/responses/{KEY}.json"),
         format!("sets/team/overrides/{KEY}.json"),
     ] {
@@ -97,4 +99,16 @@ fn the_leftovers_of_an_interrupted_copy_are_not_data_and_are_discarded() {
     copy_data(&from, &to).unwrap();
     assert!(!to.join("sets/half").exists());
     assert!(!to.join(".http-proxy-copy").exists());
+}
+
+#[test]
+fn a_folder_with_only_simulated_endpoints_has_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+    source(&from);
+    write(&to.join("sets/team/mock-endpoints.json"), "mocks");
+    assert_eq!(
+        inspect(&to, &from, &tmp.path().join("cfg")),
+        Plan::UseExisting
+    );
 }
